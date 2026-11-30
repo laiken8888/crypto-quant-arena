@@ -1,0 +1,6 @@
+__pycache__/
+*.py[cod]
+.env
+data/cache/
+data/bot/telegram_config.json
+data/bot/live_bot_state.json
