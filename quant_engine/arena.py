@@ -21,10 +21,18 @@ from .strategies import (
     list_strategies_meta,
 )
 
-# 跨時區（K 線時間框架）覆盤候選池：統一對齊「相同 30 天日曆區間 + 60 根指標暖機期」，確保完全公平對比
+# 偵測是否運行於免費雲端微型容器（如 Render 0.1 vCPU / 512MB RAM），自動最佳化冷啟動運算量以確保 30 秒內極速上線
+IS_CLOUD_CONSTRAINED = bool(os.environ.get("RENDER") or os.environ.get("CLOUD_LOW_CPU"))
+
+# 跨時區（K 線時間框架）覆盤候選池
 TIMEFRAME_CANDIDATES: Dict[str, Dict[str, Any]] = {
-    "15m": {"interval": "15m", "label": "15分鐘線 (15m 短線高頻)", "eval_bars": 2880, "fetch_limit": 2940},
-    "30m": {"interval": "30m", "label": "30分鐘線 (30m 日內波段)", "eval_bars": 1440, "fetch_limit": 1500},
+    "15m": {
+        "interval": "15m",
+        "label": "15分鐘線 (15m 短線高頻)",
+        "eval_bars": 1400 if IS_CLOUD_CONSTRAINED else 2880,
+        "fetch_limit": 1460 if IS_CLOUD_CONSTRAINED else 2940,
+    },
+    "30m": {"interval": "30m", "label": "30分鐘線 (30m 日內波段)", "eval_bars": 1400, "fetch_limit": 1460},
     "1h":  {"interval": "1h",  "label": "1小時線 (1h 標準波段)",   "eval_bars": 720,  "fetch_limit": 780},
     "4h":  {"interval": "4h",  "label": "4小時線 (4h 大級別趨勢)", "eval_bars": 180,  "fetch_limit": 240},
 }
@@ -353,13 +361,14 @@ class QuantStrategyArena:
         tf_raw_runs: Dict[str, Dict[str, Any]] = {}
         total_backtests = 0
 
+        grid_cap = 4 if IS_CLOUD_CONSTRAINED else 8
         for tf in TIMEFRAME_CANDIDATES:
             bundle, raw_runs, cnt = self._optimize_single_timeframe(
                 tf=tf,
                 klines_by_sym=all_tf_klines[tf],
                 symbols=symbols,
                 portfolio_capital=portfolio_capital,
-                max_grid_per_strat=8,
+                max_grid_per_strat=grid_cap,
             )
             tf_bundles[tf] = bundle
             tf_raw_runs[tf] = raw_runs
