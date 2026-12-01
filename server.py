@@ -8,7 +8,6 @@ from typing import Any, Dict
 import pandas as pd
 from flask import Flask, jsonify, request, send_from_directory
 
-from generate_icons import generate_pwa_icons
 from quant_engine.arena import QuantStrategyArena
 from quant_engine.auto_trader import AutoTradingBot
 from quant_engine.indicators import bollinger_bands, ema, rolling_vwap
@@ -19,8 +18,6 @@ from quant_engine.telegram_notifier import TelegramNotifier
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE_DIR, "data")
 STATIC_DIR = os.path.join(BASE_DIR, "static")
-
-generate_pwa_icons(os.path.join(STATIC_DIR, "icons"))
 
 app = Flask(__name__, static_folder=STATIC_DIR, static_url_path="/static")
 app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0
@@ -40,6 +37,7 @@ _reopt_lock = threading.Lock()
 _boot_lock = threading.Lock()
 _booted = False
 _warming_up = False
+_warmup_error = ""
 
 
 def get_lan_ip() -> str:
@@ -54,23 +52,36 @@ def get_lan_ip() -> str:
 
 
 def _background_cold_warmup() -> None:
-    global _warming_up
-    try:
-        print("[雲端冷啟動] 正在背景執行首次跨時區(15m/30m/1h/4h)與雙盤八策略全面覆盤優化...")
-        arena.run_full_tournament(interval="auto", portfolio_capital=100000.0)
-        bot.bootstrap_from_arena()
-        bot.start_background_loop()
-        print("[雲端冷啟動] 雙盤覆盤完成，24 小時自動盯盤引擎已上線！")
-    finally:
-        _warming_up = False
+    global _warming_up, _warmup_error
+    for attempt in range(1, 3):
+        try:
+            print(f"[雲端冷啟動 #{attempt}] 正在背景執行首次跨時區(15m/30m/1h/4h)與雙盤八策略全面覆盤優化...")
+            arena.run_full_tournament(interval="auto", portfolio_capital=100000.0)
+            bot.bootstrap_from_arena()
+            bot.start_background_loop()
+            _warmup_error = ""
+            print(f"[雲端冷啟動] 雙盤覆盤完成（行情源: {market_data.active_source}），24 小時自動盯盤引擎已上線！")
+            break
+        except Exception as exc:
+            _warmup_error = str(exc)
+            print(f"[雲端冷啟動異常 #{attempt}] {exc}")
+            import time as _t
+            _t.sleep(4)
+    _warming_up = False
 
 
 def ensure_system_started() -> None:
+    """相容本機 python server.py 與雲端 gunicorn server:app 啟動流程（非阻塞綁定 Port）"""
     global _booted, _warming_up
     with _boot_lock:
         if _booted:
             return
         _booted = True
+        try:
+            from generate_icons import generate_pwa_icons
+            generate_pwa_icons()
+        except Exception:
+            pass
         if arena.load_cached_if_exists():
             bot.bootstrap_from_arena()
             bot.start_background_loop()
@@ -116,6 +127,8 @@ def api_overview() -> Any:
     return jsonify({
         "ok": True,
         "warming_up": _warming_up,
+        "warmup_error": _warmup_error,
+        "market_source": market_data.active_source,
         "lan_url": f"http://{get_lan_ip()}:{port}",
         "report": report,
         "bot": bot.get_status(),
@@ -272,6 +285,7 @@ def api_reoptimize() -> Any:
         _reopt_lock.release()
 
 
+# ===================== Telegram 即時推播設定 API =====================
 @app.route("/api/telegram/status")
 def api_telegram_status() -> Any:
     return jsonify({"ok": True, "telegram": notifier.get_public_status()})
@@ -313,6 +327,7 @@ def api_telegram_test() -> Any:
     return jsonify({"ok": ok, "message": msg, "telegram": notifier.get_public_status()})
 
 
+# 若由 Gunicorn 載入模組時自動初始化背景交易執行緒
 if os.environ.get("WERKZEUG_RUN_MAIN") != "false":
     ensure_system_started()
 
