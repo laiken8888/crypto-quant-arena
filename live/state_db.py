@@ -87,6 +87,15 @@ class StateDatabase:
                     amount_usd REAL NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS skipped_orders_audit (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts INTEGER NOT NULL,
+                    account_id TEXT NOT NULL,
+                    symbol TEXT NOT NULL,
+                    target_usd REAL DEFAULT 0.0,
+                    reason TEXT NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS system_kv (
                     k TEXT PRIMARY KEY,
                     v TEXT NOT NULL,
@@ -283,6 +292,44 @@ class StateDatabase:
         with self._lock, self._connect() as conn:
             rows = conn.execute("SELECT * FROM execution_ledger ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
         return [dict(r) for r in rows]
+
+    def record_skipped_order(self, account_id: str, symbol: str, target_usd: float, reason: str) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "INSERT INTO skipped_orders_audit(ts, account_id, symbol, target_usd, reason) VALUES (?, ?, ?, ?, ?)",
+                (int(time.time()), account_id, symbol, round(target_usd, 2), reason),
+            )
+            conn.commit()
+
+    def get_skipped_orders(self, limit: int = 40) -> List[Dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute("SELECT * FROM skipped_orders_audit ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def record_funding_settlement(self, account_id: str, symbol: str, funding_rate: float, amount_usd: float) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "INSERT INTO funding_ledger(ts, account_id, symbol, funding_rate, amount_usd) VALUES (?, ?, ?, ?, ?)",
+                (int(time.time()), account_id, symbol, float(funding_rate), round(float(amount_usd), 4)),
+            )
+            conn.commit()
+
+    def get_funding_summary(self, limit: int = 30) -> Dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute("SELECT * FROM funding_ledger ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+            agg = conn.execute(
+                "SELECT account_id, COALESCE(SUM(amount_usd), 0.0) AS net_usd, COUNT(*) AS cnt "
+                "FROM funding_ledger GROUP BY account_id"
+            ).fetchall()
+        by_acc = {r["account_id"]: {"net_usd": round(float(r["net_usd"]), 4), "count": int(r["cnt"])} for r in agg}
+        total_net = sum(v["net_usd"] for v in by_acc.values())
+        return {
+            "total_net_usd": round(total_net, 4),
+            "account_a_net_usd": by_acc.get("ACCOUNT_A", {}).get("net_usd", 0.0),
+            "account_b_net_usd": by_acc.get("ACCOUNT_B", {}).get("net_usd", 0.0),
+            "settlement_count": sum(v["count"] for v in by_acc.values()),
+            "records": [dict(r) for r in rows],
+        }
 
     def reconcile_from_exchange_ground_truth(
         self,

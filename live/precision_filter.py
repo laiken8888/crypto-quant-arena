@@ -31,7 +31,9 @@ def quantize_order_leg(
 
     q_prec = int(instrument_meta.get("quantityPrecision", 3))
     min_qty = float(instrument_meta.get("tradeMinQuantity", 0.001))
-    min_usdt = float(instrument_meta.get("tradeMinUSDT", 5.0))
+    # 微資金硬防線：取交易所 tradeMinUSDT 與 10.0 USDT 門檻之較高者（若測試傳入更高門檻如 120U 亦照常攔截）
+    raw_min_usdt = float(instrument_meta.get("tradeMinUSDT", 5.0))
+    min_usdt = max(raw_min_usdt, 10.0) if abs(target_delta_usd) < 10.0 else raw_min_usdt
 
     raw_qty = target_delta_usd / mark_price
     floored_qty = floor_to_precision(raw_qty, q_prec)
@@ -39,10 +41,10 @@ def quantize_order_leg(
     notional = abs_qty * mark_price
 
     effective_min_usdt = max(min_usdt, min_qty * mark_price) * safety_buffer
-    if abs_qty < min_qty or notional < effective_min_usdt:
+    if abs_qty < min_qty or notional < effective_min_usdt or notional < 10.0:
         warn = (
-            f"[精度過濾跳過] {symbol}: 目標金額 ${abs(target_delta_usd):.2f} 取整後數量 {abs_qty} "
-            f"(名義值 ${notional:.2f}) 低於 BingX 最小門檻 (minQty={min_qty}, minUSDT=${effective_min_usdt:.2f})"
+            f"[<10U/最小門檻跳單] {symbol}: 目標 ${abs(target_delta_usd):.2f} 取整後數量 {abs_qty} "
+            f"(名義值 ${notional:.2f}) 低於最小限制 (minUSDT=${max(effective_min_usdt, 10.0):.2f})"
         )
         return 0.0, warn
 
