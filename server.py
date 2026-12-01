@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import functools
+import hmac
 import os
 import socket
 import threading
 import time
-from typing import Any, Dict
+from typing import Any, Callable, Dict, Optional, Tuple
 
-import numpy as np
 import pandas as pd
 from flask import Flask, jsonify, request, send_from_directory
 
@@ -27,6 +28,8 @@ _booted = False
 _warming_up = False
 _warmup_error = ""
 
+ALLOWED_KLINE_INTERVALS = {"4h", "1d"}
+
 
 def get_lan_ip() -> str:
     try:
@@ -39,15 +42,82 @@ def get_lan_ip() -> str:
         return "127.0.0.1"
 
 
+# ===================== 基礎資安鎖 (DASHBOARD_ADMIN_PIN) =====================
+def _get_configured_pin() -> str:
+    return os.environ.get("DASHBOARD_ADMIN_PIN", "").strip()
+
+
+def _is_read_locked() -> bool:
+    return os.environ.get("DASHBOARD_LOCK_READ", "false").strip().lower() in ("1", "true", "yes")
+
+
+def _extract_request_pin() -> str:
+    auth_hdr = request.headers.get("Authorization", "").strip()
+    if auth_hdr.lower().startswith("bearer "):
+        return auth_hdr[7:].strip()
+    pin_hdr = request.headers.get("X-Admin-Pin", "").strip()
+    if pin_hdr:
+        return pin_hdr
+    payload = request.get_json(silent=True) or {}
+    return str(payload.get("admin_pin", "")).strip()
+
+
+def verify_admin_pin_or_reject() -> Optional[Tuple[Any, int]]:
+    """
+    強制驗證後端寫入/平倉/調倉/修改 Token 權限：
+    - 若未設定環境變數 `DASHBOARD_ADMIN_PIN`：預設硬阻擋一切寫入與平倉操作 (HTTP 403)！
+    - 若已設定 `DASHBOARD_ADMIN_PIN`：使用常數時間比對驗證 `Bearer Token` 或 `X-Admin-Pin`，錯誤回傳 HTTP 401！
+    """
+    admin_pin = _get_configured_pin()
+    if not admin_pin:
+        return (
+            jsonify({
+                "ok": False,
+                "code": "PIN_NOT_CONFIGURED",
+                "error": "伺服器尚未設定 DASHBOARD_ADMIN_PIN 環境變數，預設禁止前端觸發平倉、調倉、暫停與修改 Token！",
+            }),
+            403,
+        )
+    provided = _extract_request_pin()
+    if not provided or not hmac.compare_digest(provided.encode("utf-8"), admin_pin.encode("utf-8")):
+        return (
+            jsonify({
+                "ok": False,
+                "code": "INVALID_PIN",
+                "error": "管理員 PIN 碼驗證失敗，請輸入正確的授權密碼！",
+            }),
+            401,
+        )
+    return None
+
+
+def require_admin_pin(fn: Callable[..., Any]) -> Callable[..., Any]:
+    @functools.wraps(fn)
+    def _wrapped(*args: Any, **kwargs: Any) -> Any:
+        err_resp = verify_admin_pin_or_reject()
+        if err_resp is not None:
+            return err_resp
+        return fn(*args, **kwargs)
+
+    return _wrapped
+
+
+def _check_optional_read_lock() -> Optional[Tuple[Any, int]]:
+    if not _is_read_locked():
+        return None
+    return verify_admin_pin_or_reject()
+
+
+# ===================== 冷啟動與系統路由 =====================
 def _background_cold_warmup() -> None:
     global _warming_up, _warmup_error
     for attempt in range(1, 3):
         try:
-            print(f"[BingX 雙帳號啟動 #{attempt}] 正在同步 Swap V2 / Spot 精度並執行首次雙艙調倉與回測初始化...")
+            print(f"[BingX 雙帳號啟動 #{attempt}] 同步 Swap V2 / Spot 規格與初始化雙艙狀態...")
             orchestrator.bootstrap()
             orchestrator.start_background_loop()
             _warmup_error = ""
-            print(f"[BingX 雙帳號啟動完成] 模式: {orchestrator.run_mode}，24 小時智慧監控已上線！")
+            print(f"[BingX 雙帳號啟動完成] 模式: {orchestrator.run_mode}")
             break
         except Exception as exc:
             _warmup_error = str(exc)
@@ -105,50 +175,61 @@ def pwa_sw() -> Any:
     return send_from_directory(STATIC_DIR, "sw.js", mimetype="application/javascript")
 
 
+@app.route("/api/auth/status")
+def api_auth_status() -> Any:
+    pin = _get_configured_pin()
+    provided = _extract_request_pin()
+    verified = bool(pin and provided and hmac.compare_digest(provided.encode("utf-8"), pin.encode("utf-8")))
+    return jsonify({
+        "ok": True,
+        "pin_configured": bool(pin),
+        "lock_read": _is_read_locked(),
+        "verified": verified,
+    })
+
+
+@app.route("/api/auth/verify", methods=["POST"])
+@require_admin_pin
+def api_auth_verify() -> Any:
+    return jsonify({"ok": True, "verified": True, "message": "管理員 PIN 驗證通過"})
+
+
 @app.route("/api/overview")
 def api_overview() -> Any:
     ensure_system_started()
+    read_err = _check_optional_read_lock()
+    if read_err is not None:
+        return read_err
+
     port = int(os.environ.get("PORT", "8588"))
+    pin_cfg = bool(_get_configured_pin())
+    data = orchestrator.get_clean_overview()
     return jsonify({
         "ok": True,
         "warming_up": _warming_up,
         "warmup_error": _warmup_error,
-        "market_source": f"BINGX ({orchestrator.run_mode})",
         "lan_url": f"http://{get_lan_ip()}:{port}",
-        "report": orchestrator.dashboard_report_cache,
-        "bot": orchestrator.get_bot_status(),
+        "security": {
+            "pin_configured": pin_cfg,
+            "lock_read": _is_read_locked(),
+        },
+        "overview": data,
         "telegram": orchestrator.telegram.get_public_status(),
     })
 
 
-@app.route("/api/tickers")
-def api_tickers() -> Any:
-    try:
-        uni = orchestrator.pod_a.universe_cache or orchestrator.client_a.get_top_pure_crypto_universe(top_n=10)
-        raw_map = {t.get("symbol"): t for t in orchestrator.client_a.fetch_swap_tickers() if t.get("symbol")}
-        tickers = []
-        for idx, u in enumerate(uni[:10], start=1):
-            bx = u["symbol"]
-            live_t = raw_map.get(bx, {})
-            tickers.append({
-                "symbol": to_compact_symbol(bx),
-                "base_asset": u["base_asset"],
-                "rank": idx,
-                "last_price": float(live_t.get("lastPrice") or u["last_price"]),
-                "price_change_pct": float(live_t.get("priceChangePercent") or u["price_change_pct"]),
-                "quote_volume_24h": float(live_t.get("quoteVolume") or u["quote_volume_24h"]),
-            })
-        return jsonify({"ok": True, "tickers": tickers})
-    except Exception as exc:
-        return jsonify({"ok": False, "error": str(exc)}), 500
-
-
 @app.route("/api/klines")
 def api_klines() -> Any:
-    symbol = request.args.get("symbol", "BTCUSDT").upper()
-    interval = request.args.get("interval", "4h")
-    limit = max(100, min(int(request.args.get("limit", 450)), 1000))
+    read_err = _check_optional_read_lock()
+    if read_err is not None:
+        return read_err
 
+    symbol = request.args.get("symbol", "BTC-USDT").upper()
+    interval = request.args.get("interval", "4h").lower()
+    if interval not in ALLOWED_KLINE_INTERVALS:
+        return jsonify({"ok": False, "error": "本戰情室僅支援策略對應之 4h 與 1d 週期"}), 400
+
+    limit = max(100, min(int(request.args.get("limit", 360)), 800))
     try:
         bx_sym = normalize_bingx_symbol(symbol)
         df = orchestrator.client_a.fetch_swap_klines_df(bx_sym, interval=interval, limit=limit)
@@ -156,29 +237,15 @@ def api_klines() -> Any:
             return jsonify({"ok": False, "error": f"BingX 無 {bx_sym} K 線資料"}), 404
 
         close_s = df["close"].astype(float)
-        vol_s = df["volume"].astype(float)
         ema20 = close_s.ewm(span=20, adjust=False).mean()
-        ema50 = close_s.ewm(span=50, adjust=False).mean()
-        bb_mid = close_s.rolling(20, min_periods=5).mean()
-        bb_std = close_s.rolling(20, min_periods=5).std(ddof=0)
-        bb_up = bb_mid + 2.0 * bb_std
-        bb_low = bb_mid - 2.0 * bb_std
-        tp = (df["high"] + df["low"] + close_s) / 3.0
-        vwap_s = (tp * vol_s).rolling(24, min_periods=1).sum() / vol_s.replace(0, np.nan).rolling(24, min_periods=1).sum()
+        ema60 = close_s.ewm(span=60, adjust=False).mean()
 
-        is_trend_arr = (ema20 >= ema50).to_numpy()
         candles = []
-        indicators: Dict[str, Any] = {
-            "ema20": [],
-            "ema50": [],
-            "bb_upper": [],
-            "bb_lower": [],
-            "vwap": [],
-        }
+        ema20_list = []
+        ema60_list = []
 
         for idx, row in df.iterrows():
             t = int(row["time_sec"])
-            reg_i = 1 if bool(is_trend_arr[idx]) else 0
             candles.append({
                 "time": t,
                 "open": float(row["open"]),
@@ -186,105 +253,78 @@ def api_klines() -> Any:
                 "low": float(row["low"]),
                 "close": float(row["close"]),
                 "volume": float(row["volume"]),
-                "regime": reg_i,
-                "regime_score": 68.0 if reg_i == 1 else 42.0,
-                "adx": 28.5 if reg_i == 1 else 17.5,
-                "chop": 41.0 if reg_i == 1 else 56.5,
             })
             if pd.notna(ema20.iloc[idx]):
-                indicators["ema20"].append({"time": t, "value": float(ema20.iloc[idx])})
-            if pd.notna(ema50.iloc[idx]):
-                indicators["ema50"].append({"time": t, "value": float(ema50.iloc[idx])})
-            if pd.notna(bb_up.iloc[idx]) and pd.notna(bb_low.iloc[idx]):
-                indicators["bb_upper"].append({"time": t, "value": float(bb_up.iloc[idx])})
-                indicators["bb_lower"].append({"time": t, "value": float(bb_low.iloc[idx])})
-            if pd.notna(vwap_s.iloc[idx]):
-                indicators["vwap"].append({"time": t, "value": float(vwap_s.iloc[idx])})
+                ema20_list.append({"time": t, "value": float(ema20.iloc[idx])})
+            if pd.notna(ema60.iloc[idx]):
+                ema60_list.append({"time": t, "value": float(ema60.iloc[idx])})
 
-        last_reg = candles[-1]["regime"] if candles else 1
-        latest_regime = {
-            "regime": "TREND" if last_reg == 1 else "RANGE",
-            "regime_label": "🔥 多頭結構 (BingX Swap)" if last_reg == 1 else "⚖️ 震盪/防守結構",
-            "regime_score": 68.0 if last_reg == 1 else 42.0,
-            "adx": 28.5 if last_reg == 1 else 17.5,
-            "chop": 41.0 if last_reg == 1 else 56.5,
-        }
+        bt = orchestrator.get_symbol_backtest_overlay(symbol=bx_sym, interval=interval)
         return jsonify({
             "ok": True,
             "symbol": to_compact_symbol(bx_sym),
             "bingx_symbol": bx_sym,
             "interval": interval,
-            "latest_regime": latest_regime,
             "candles": candles,
-            "indicators": indicators,
+            "indicators": {
+                "ema20": ema20_list,
+                "ema60": ema60_list,
+            },
+            "overlay": bt,
         })
     except Exception as exc:
         return jsonify({"ok": False, "error": str(exc)}), 500
 
 
-@app.route("/api/backtest_overlay")
-def api_backtest_overlay() -> Any:
-    symbol = request.args.get("symbol", "BTCUSDT").upper()
-    strategy_id = request.args.get("strategy", "regime_dual_switch")
-    interval = request.args.get("interval", "4h")
-    try:
-        bt_data = orchestrator.get_symbol_backtest_overlay(symbol=symbol, strategy_id=strategy_id, interval=interval)
-        return jsonify({"ok": True, "backtest": bt_data})
-    except Exception as exc:
-        return jsonify({"ok": False, "error": str(exc)}), 500
-
-
-@app.route("/api/bot/status")
-def api_bot_status() -> Any:
-    ensure_system_started()
-    return jsonify({
-        "ok": True,
-        "bot": orchestrator.get_bot_status(),
-        "telegram": orchestrator.telegram.get_public_status(),
-    })
-
-
+# ===================== 受 DASHBOARD_ADMIN_PIN 強制保護之寫入與下單路由 =====================
 @app.route("/api/bot/toggle", methods=["POST"])
+@require_admin_pin
 def api_bot_toggle() -> Any:
-    return jsonify({"ok": True, "bot": orchestrator.toggle_running()})
+    return jsonify({"ok": True, "overview": orchestrator.toggle_running()})
 
 
-@app.route("/api/bot/scan", methods=["POST"])
-def api_bot_scan() -> Any:
-    return jsonify({"ok": True, "bot": orchestrator.scan_once()})
-
-
-@app.route("/api/bot/close", methods=["POST"])
-def api_bot_close() -> Any:
-    payload: Dict[str, Any] = request.get_json(silent=True) or {}
-    symbol = str(payload.get("symbol", "")).upper()
-    if not symbol:
-        return jsonify({"ok": False, "error": "請指定要平倉的幣種"}), 400
-    return jsonify(orchestrator.manual_close_symbol(symbol))
-
-
-@app.route("/api/bot/kill_all", methods=["POST"])
-def api_bot_kill_all() -> Any:
-    return jsonify(orchestrator.kill_all_positions())
-
-
+@app.route("/api/bot/rebalance", methods=["POST"])
 @app.route("/api/reoptimize", methods=["POST"])
-def api_reoptimize() -> Any:
+@require_admin_pin
+def api_bot_rebalance() -> Any:
     if not _reopt_lock.acquire(blocking=False):
         return jsonify({"ok": False, "error": "雙帳號正在同步調倉中，請稍候..."}), 429
     try:
-        rep = orchestrator.bootstrap()
-        return jsonify({"ok": True, "report": rep, "bot": orchestrator.get_bot_status()})
+        ov = orchestrator.bootstrap()
+        return jsonify({"ok": True, "overview": ov})
     finally:
         _reopt_lock.release()
 
 
+@app.route("/api/bot/close", methods=["POST"])
+@require_admin_pin
+def api_bot_close() -> Any:
+    payload: Dict[str, Any] = request.get_json(silent=True) or {}
+    symbol = str(payload.get("symbol", "")).upper()
+    account_id = payload.get("account_id")
+    market_type = payload.get("market_type")
+    if not symbol:
+        return jsonify({"ok": False, "error": "請指定要平倉的幣種"}), 400
+    res = orchestrator.manual_close_symbol(symbol, account_id=account_id, market_type=market_type)
+    return jsonify(res), (200 if res.get("ok") else 400)
+
+
+@app.route("/api/bot/kill_all", methods=["POST"])
+@require_admin_pin
+def api_bot_kill_all() -> Any:
+    return jsonify(orchestrator.kill_all_positions())
+
+
 @app.route("/api/telegram/status")
 def api_telegram_status() -> Any:
+    read_err = _check_optional_read_lock()
+    if read_err is not None:
+        return read_err
     return jsonify({"ok": True, "telegram": orchestrator.telegram.get_public_status()})
 
 
 @app.route("/api/telegram/config", methods=["POST"])
+@require_admin_pin
 def api_telegram_config() -> Any:
     payload: Dict[str, Any] = request.get_json(silent=True) or {}
     st = orchestrator.telegram.save_config(
@@ -298,6 +338,7 @@ def api_telegram_config() -> Any:
 
 
 @app.route("/api/telegram/detect_chat_id", methods=["POST"])
+@require_admin_pin
 def api_telegram_detect_chat_id() -> Any:
     payload: Dict[str, Any] = request.get_json(silent=True) or {}
     token = str(payload.get("bot_token", "")).strip()
@@ -308,6 +349,7 @@ def api_telegram_detect_chat_id() -> Any:
 
 
 @app.route("/api/telegram/test", methods=["POST"])
+@require_admin_pin
 def api_telegram_test() -> Any:
     payload: Dict[str, Any] = request.get_json(silent=True) or {}
     if payload.get("bot_token") or payload.get("chat_id"):
