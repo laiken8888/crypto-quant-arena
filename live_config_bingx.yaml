@@ -1,0 +1,127 @@
+# ============================================================================
+# BingX 雙獨立帳號微資金實盤核心設定檔 (live_config_bingx.yaml)
+# 適用資金規模：帳號一 500 USDT + 帳號二 500 USDT (總計 1,000 USDT)
+# ============================================================================
+
+system:
+  project_name: "BingX Dual-Pod Quant System"
+  run_mode: "DRY_RUN"               # DRY_RUN | VST_DEMO | LIVE
+  sqlite_path: "data/state/bingx_live.db"
+  loop_interval_sec: 30
+
+exchange:
+  name: "bingx"
+  live_base_url: "https://open-api.bingx.com"
+  vst_base_url: "https://open-api-vst.bingx.com"
+  enforce_one_way_mode: true        # 啟動強制檢查並嘗試設為單向持倉 (BOTH)，無法切換時自動映射 LONG/SHORT
+  forbid_standard_futures: true     # 嚴禁呼叫 Standard Futures (/openApi/contract/v1)
+  recv_window_ms: 10000
+  max_retries: 4
+  base_backoff_sec: 1.0
+
+# ----------------------------------------------------------------------------
+# 帳號一 (500 USDT)：Pod A 微資金全天候引擎 (純 BingX 永續合約 Swap V2)
+# ----------------------------------------------------------------------------
+account_a_pod_a:
+  enabled: true
+  initial_capital_usdt: 500.0
+  max_capital_usdt: 500.0
+  MICRO_ACCOUNT_MODE: true          # 當帳號權益 < 3,000 USDT 自動啟用微資金 3v3 規格
+  micro_mode_equity_threshold: 3000.0
+  ENABLE_DYNAMIC_CARRY: false       # 微資金階段預設關閉，避免現貨/合約雙腿切分爆倉；>=3000U 可一鍵開啟
+
+  engine2_momentum:
+    budget_weight: 0.70             # 70% 風險預算配置於多週期橫截面動能對沖
+    universe_top_n: 20              # 前 20 大純加密貨幣 (剔除穩定幣/包裝幣/TradFi/上市<30天)
+    min_listing_days: 30
+    micro_long_count: 3             # 微資金模式：做多前 3 檔
+    micro_short_count: 3            # 微資金模式：做空後 3 檔 (單腿約 60~90 USDT)
+    full_long_count: 5              # 完整模式 (>=3000U)：5 多 vs 5 空
+    full_short_count: 5
+    rank_buffer: 5                  # Rank Buffer = 5 降低換手摩擦
+    rebalance_interval_hours: 72    # 每 72 小時調倉一次
+    gross_exposure_mult: 1.45       # 多空雙邊合計名義倍數 (~0.725x 多 + 0.725x 空 => 單腿 ~60-85U)
+
+  engine1_trend:
+    budget_weight: 0.30             # 30% 風險預算配置於 4H 趨勢突破
+    symbols:
+      - "BTC-USDT"
+      - "ETH-USDT"
+      - "SOL-USDT"
+      - "BNB-USDT"
+    timeframe: "4h"
+    breakout_period: 120            # 4H 120 期唐奇安通道突破
+    atr_period: 14
+    chandelier_atr_mult: 4.5        # 4.5x ATR Chandelier Exit 吊燈減倉止損
+    place_stop_market_order: true   # 於 BingX Swap V2 掛真實 STOP_MARKET 減倉止損單
+    gross_exposure_mult: 1.00
+
+  position_netting: true            # 合併帳號一內引擎一與引擎二目標倉位，僅對淨差額下單
+
+# ----------------------------------------------------------------------------
+# 帳號二 (500 USDT)：Pod B2-Spot 日線主流幣混合引擎 (BingX 現貨 + 永續合約)
+# ----------------------------------------------------------------------------
+account_b_pod_b2:
+  enabled: true
+  initial_capital_usdt: 500.0
+  max_capital_usdt: 500.0
+  symbols:
+    - "BTC-USDT"
+    - "ETH-USDT"
+    - "SOL-USDT"
+  timeframe: "1d"
+  daily_eval_utc: "00:00:15"        # 每日 UTC 00:00:15 計算 1D 趨勢評分
+  rebalance_buffer_band: 0.15       # 15% 偏離鎖倉緩衝帶 (抵禦現貨 0.10% 費率磨損)
+  spot_cash_buffer_ratio: 0.02      # 現貨 100% 現金拘束下預留 2% 緩衝避免劃轉或買單餘額不足
+  overflow_max_3d_funding_ann_pct: 25.0  # >1.0x 溢位多單僅在近 3 日年化資金費率 < 25% 時允許
+  bear_short_leverage: -0.50        # 確認熊市做空配置 (-0.5x，經永續合約執行)
+
+# ----------------------------------------------------------------------------
+# 跨雙帳號無提現賽馬調度器 (每 14 天 UTC 00:10:00)
+# ----------------------------------------------------------------------------
+dual_meta_allocator:
+  rebalance_interval_days: 14
+  eval_utc: "00:10:00"
+  weights_formula:
+    risk_parity: 0.40
+    sharpe_60_120: 0.40
+    equity_ma30: 0.20
+  guardrails:
+    pod_a_min: 0.40
+    pod_a_max: 0.85
+    pod_b2_min: 0.10
+    pod_b2_max: 0.50
+  drawdown_controls:
+    alert_dd_pct: 12.0              # 12% 回撤警戒
+    probation_dd_pct: 20.0          # 20% 回撤進入觀察期 (自動縮減有效預算空倉避險)
+    probation_scale: 0.20
+  manual_transfer_notice:
+    deviation_threshold_pct: 15.0   # 實際餘額偏離目標預算 >15% 且 >50U 發送 UID 零手續費內轉建議
+    min_transfer_usdt: 50.0
+
+# ----------------------------------------------------------------------------
+# 智慧下單與硬風控閘門
+# ----------------------------------------------------------------------------
+execution:
+  swap_maker_fee: 0.0002            # BingX Swap Post-Only 0.02%
+  swap_taker_fee: 0.0005            # BingX Swap Taker 0.05%
+  spot_fee: 0.0010                  # BingX Spot 0.10%
+  swap_chase_interval_sec: 15       # 每 15 秒重掛盤口買一/賣一
+  swap_chase_timeout_sec: 180       # 逾 3 分鐘未成交轉 IOC / 市價補齊
+  spot_chase_interval_sec: 30
+  spot_chase_timeout_sec: 600       # 逾 10 分鐘未成交轉市價補齊
+  min_notional_safety_buffer: 1.02  # 最小下單額安全緩衝
+
+risk_guard:
+  max_account_leverage: 2.50        # 單帳號名義槓桿上限 2.5x
+  pod_b2_max_long_leverage: 1.50    # Pod B2 多頭上限 1.5x
+  pod_b2_max_short_leverage: 0.75   # Pod B2 空頭上限 0.75x
+  max_single_coin_exposure: 0.35    # 單幣淨曝險 <= 35%
+  daily_loss_limit_pct: 6.0         # 單日虧損 > 6% 熔斷暫停開新倉
+  min_free_margin_pct: 20.0         # 合約可用保證金 < 20% 自動等比減倉保命
+  low_margin_deleverage_ratio: 0.50
+
+ops_monitoring:
+  daily_report_utc: "00:05:00"
+  ratchet_start_equity_usdt: 2000.0 # 總權益超過 2,000 USDT 啟動 70/30 高水位棘輪抽利提醒
+  ratchet_withdraw_ratio: 0.30

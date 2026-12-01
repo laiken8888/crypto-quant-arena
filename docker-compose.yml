@@ -1,0 +1,23 @@
+version: "3.9"
+
+services:
+  bingx-dual-pod:
+    build: .
+    container_name: bingx-dual-pod-quant
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - PORT=8588
+      - SQLITE_DB_PATH=/app/data/state/bingx_live.db
+    ports:
+      - "8588:8588"
+    volumes:
+      - ./data:/app/data
+      - ./live_config_bingx.yaml:/app/live_config_bingx.yaml:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8588/healthz', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 25s
