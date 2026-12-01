@@ -10,47 +10,63 @@
   <link rel="manifest" href="/manifest.json" />
   <link rel="apple-touch-icon" href="/static/icons/icon-192.png" />
   <link rel="icon" type="image/png" href="/static/icons/icon-192.png" />
-  <title>Crypto Quant Arena — 雙盤自適應與最佳時區自動交易 App</title>
-  <link rel="stylesheet" href="/static/styles.css?v=3.0" />
+  <title>BingX 雙帳號微資金實盤戰情室 — Pod A (3v3動能+4H突破) & Pod B2 (現貨優先混合)</title>
+  <link rel="stylesheet" href="/static/styles.css?v=4.0" />
   <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 </head>
 <body>
 
+  <!-- 頂部戰情狀態列 -->
   <header class="topbar">
     <div class="brand-group">
       <div class="brand-logo">QA</div>
       <div>
         <div class="brand-title">
-          QUANT ARENA <span style="color:var(--gold);font-size:11.5px;">24H 雲端雙盤版</span>
-          <span class="badge-live" id="ws-status-badge">● 即時連線</span>
+          BINGX DUAL-POD <span style="color:var(--gold);font-size:11.5px;">500U+500U 雙帳號實盤架構</span>
+          <span class="badge-live" id="ws-status-badge">● BingX 連線中</span>
         </div>
-        <div class="brand-sub">前十大成交量幣種 · 趨勢盤(4策略) ⇄ 盤整盤(4策略) · Telegram 即時推播</div>
+        <div class="brand-sub">帳號一 Pod A (70% 3v3動能 + 30% 4H吊燈突破) ⇄ 帳號二 Pod B2 (1D現貨優先 + 15%緩衝帶)</div>
       </div>
     </div>
 
     <div class="session-clocks">
-      <div class="session-pill"><span class="dot" id="dot-asia"></span><span>亞盤(東京/台北)</span></div>
-      <div class="session-pill"><span class="dot" id="dot-eu"></span><span>歐盤(倫敦)</span></div>
-      <div class="session-pill"><span class="dot" id="dot-us"></span><span>美盤(紐約)</span></div>
-      <div class="session-pill mono" id="live-tz-clock" style="color:#e2e8f0;font-weight:700;">--:--:-- (UTC+8)</div>
+      <div class="session-pill">
+        <span class="dot" id="dot-asia"></span>
+        <span>亞盤(東京/台北)</span>
+      </div>
+      <div class="session-pill">
+        <span class="dot" id="dot-eu"></span>
+        <span>歐盤(倫敦)</span>
+      </div>
+      <div class="session-pill">
+        <span class="dot" id="dot-us"></span>
+        <span>美盤(紐約)</span>
+      </div>
+      <div class="session-pill mono" id="live-tz-clock" style="color:#e2e8f0;font-weight:700;">
+        --:--:-- (UTC+8)
+      </div>
     </div>
 
     <div class="topbar-actions">
       <button class="btn btn-success" id="btn-toggle-bot" onclick="toggleBotEngine()">
         <span id="bot-state-icon">●</span>
-        <span id="bot-state-text">雙盤運行中</span>
+        <span id="bot-state-text">雙帳號運行中</span>
       </button>
+      <button class="btn btn-danger" onclick="triggerKillAll()" title="緊急清空雙帳號所有持倉 (/kill_all)">🚨 緊急全平</button>
       <button class="btn" onclick="openSettingsPanel()">🔔 推播 / 手機App</button>
       <button class="btn" id="btn-pwa-install" style="display:none;" onclick="installPwaApp()">📲 安裝App</button>
-      <button class="btn btn-primary" id="btn-reopt" onclick="triggerReoptimize()">🔄 重新覆盤</button>
+      <button class="btn btn-primary" id="btn-reopt" onclick="triggerReoptimize()">🔄 同步調倉</button>
     </div>
   </header>
 
+  <!-- 前十大成交量幣種即時報價與當前盤勢帶（手機支援單指橫向滑動） -->
   <section class="ticker-strip" id="top10-strip"></section>
 
+  <!-- 戰情室主內容 -->
   <main class="workspace">
 
+    <!-- Telegram 推播綁定與手機 PWA App 掃碼中心 (手機為獨立第5分頁，桌面可一鍵展開/收合) -->
     <section class="settings-grid" id="settings-hub" data-msec="settings" style="display:none;">
       <div class="panel">
         <div class="panel-header">
@@ -73,9 +89,15 @@
             </div>
           </div>
           <div style="display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:#cbd5e1;">
-            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" id="tg-enable-chk" checked /> 啟用推播總開關</label>
-            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" id="tg-open-chk" checked /> 雙盤進場開倉通知</label>
-            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" id="tg-close-chk" checked /> 停利 / 停損出場通知</label>
+            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+              <input type="checkbox" id="tg-enable-chk" checked /> 啟用推播總開關
+            </label>
+            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+              <input type="checkbox" id="tg-open-chk" checked /> 雙盤進場開倉通知
+            </label>
+            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+              <input type="checkbox" id="tg-close-chk" checked /> 停利 / 停損出場通知
+            </label>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button class="btn btn-success" onclick="saveTelegramConfig()">💾 儲存推播設定</button>
@@ -90,35 +112,48 @@
           <button class="btn" style="padding:2px 8px;font-size:11px;" onclick="closeSettingsDesktop()">收合面板</button>
         </div>
         <div class="qr-box">
-          <div class="qr-img-wrap"><img id="app-qr-img" alt="手機掃碼開啟戰情室" src="" /></div>
+          <div class="qr-img-wrap">
+            <img id="app-qr-img" alt="手機掃碼開啟戰情室" src="" />
+          </div>
           <div class="step-guide">
             <div>🌐 <b>目前連線網址</b>：<code id="current-app-url" class="cyan">--</code></div>
             <div>📲 <b>iPhone (Safari) 變成桌面 App</b>：<br/>用 Safari 掃碼打開網址 → 點底部中間「<b>分享</b>」圖示 → 選「<b>加入主畫面</b>」，即擁有全螢幕原生感 App！</div>
             <div>🤖 <b>Android (Chrome) 變成桌面 App</b>：<br/>用 Chrome 打開網址 → 點右上角選單（或頂部「📲 安裝App」按鈕）→ 選「<b>安裝應用程式</b>」！</div>
-            <div style="color:var(--gold);font-size:11.5px;">☁️ 雲端常駐運行中：就算家裡電腦關機，系統仍 24 小時自動盯盤並推播 Telegram。</div>
+            <div style="color:var(--gold);font-size:11.5px;">☁️ 專案內已附 <code>Dockerfile</code>、<code>render.yaml</code> 與 <code>railway.json</code>，推上 GitHub 即可 24 小時免開電腦運行。</div>
           </div>
         </div>
       </div>
     </section>
 
+    <!-- 交易員自我覆盤結論艙 -->
     <section class="verdict-banner" data-msec="postmortem">
       <div class="verdict-top">
-        <div style="font-weight:800;font-size:14px;color:var(--gold);">🧠 交易員跨時區（15m / 30m / 1h / 4h 與全球盤別）自我覆盤結論</div>
-        <div class="verdict-badges" id="verdict-badges"><span class="v-chip gold-chip">👑 全系統最佳黃金時區: --</span></div>
+        <div style="font-weight:800;font-size:14px;color:var(--gold);">
+          🧠 交易員跨時區（15m / 30m / 1h / 4h 與全球盤別）自我覆盤結論
+        </div>
+        <div class="verdict-badges" id="verdict-badges">
+          <span class="v-chip gold-chip">👑 全系統最佳黃金時區: --</span>
+        </div>
       </div>
-      <div class="verdict-text" id="verdict-summary-text">正在載入跨時區與雙盤競爭覆盤報告...</div>
+      <div class="verdict-text" id="verdict-summary-text">
+        正在載入跨時區與雙盤競爭覆盤報告...
+      </div>
     </section>
 
+    <!-- 核心量化績效指標切換與八宮格 -->
     <div class="kpi-header-bar" data-msec="arena">
       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
         <span style="font-weight:800;font-size:14px;">📊 量化績效總覽視角：</span>
         <div class="kpi-scope-tabs" id="kpi-scope-tabs"></div>
       </div>
-      <div class="mono" style="font-size:11.5px;color:var(--text-secondary);" id="arena-meta-summary">回測樣本載入中...</div>
+      <div class="mono" style="font-size:11.5px;color:var(--text-secondary);" id="arena-meta-summary">
+        回測樣本載入中...
+      </div>
     </div>
 
     <section class="kpi-grid" id="kpi-grid" data-msec="arena"></section>
 
+    <!-- 即時 K 線盯盤工作台 + 雙盤回測進出場點位明細 (手機預設首頁 Tab 1) -->
     <section class="main-chart-grid msec-active" data-msec="chart">
       <div class="panel">
         <div class="panel-header">
@@ -127,8 +162,12 @@
             <span id="chart-live-price" class="mono" style="font-size:16px;font-weight:800;">--</span>
             <span id="chart-live-chg" class="mono" style="font-size:12px;">--</span>
             <span id="chart-regime-badge" class="regime-pill TREND">🔥 盤勢偵測中</span>
-            <span id="chart-champ-badge" style="font-size:11px;padding:2px 8px;border-radius:99px;background:rgba(251,191,36,0.14);color:#fbbf24;border:1px solid rgba(251,191,36,0.35);">🏆 雙冠軍載入中</span>
-            <button class="btn" id="btn-coin-best-tf" style="padding:2px 8px;font-size:11px;" onclick="applyCoinOptimalTf()">👑 切換本幣最佳時區</button>
+            <span id="chart-champ-badge" style="font-size:11px;padding:2px 8px;border-radius:99px;background:rgba(251,191,36,0.14);color:#fbbf24;border:1px solid rgba(251,191,36,0.35);">
+              🏆 雙冠軍載入中
+            </span>
+            <button class="btn" id="btn-coin-best-tf" style="padding:2px 8px;font-size:11px;" onclick="applyCoinOptimalTf()">
+              👑 切換本幣最佳時區
+            </button>
           </div>
           <div class="legend-inline">
             <span><b style="color:#10b981;">▲</b> 做多進場</span>
@@ -163,20 +202,16 @@
           </div>
 
           <div class="tool-group">
-            <span class="tool-label">策略</span>
+            <span class="tool-label">策略視角</span>
             <select class="ctrl-select" id="overlay-strategy-select" onchange="onOverlayStrategyChange(this.value)">
-              <option value="regime_dual_switch" selected>👑 雙盤自適應雙冠軍</option>
-              <optgroup label="🔥 趨勢盤競爭策略池 (4支)">
-                <option value="trend_supertrend">Supertrend 回踩動能策略</option>
-                <option value="trend_donchian">Donchian 海龜防誘多突破</option>
-                <option value="trend_ema_macd">EMA + MACD 順勢脈衝</option>
-                <option value="trend_orderflow">OrderFlow 主動訂單流推進</option>
+              <option value="regime_dual_switch" selected>👑 雙帳號合併總引擎 (1,000U)</option>
+              <optgroup label="🔥 帳號一：Pod A 全天候永續合約 (500U)">
+                <option value="pod_a_allweather">Pod A 淨倉合併引擎 (Netted)</option>
+                <option value="pod_a_momentum_3v3">引擎二：70% 動能 3v3 對沖 (RankBuffer=5)</option>
+                <option value="pod_a_trend_4h">引擎一：30% 4H-120期突破 + 4.5x ATR止損</option>
               </optgroup>
-              <optgroup label="⚖️ 盤整盤競爭策略池 (4支)">
-                <option value="range_bollinger_rsi">Bollinger + RSI 均值回歸</option>
-                <option value="range_keltner_stoch">Keltner + StochRSI 鈍化反轉</option>
-                <option value="range_vwap_zscore">VWAP Z-Score 統計套利</option>
-                <option value="range_box_sweep">Wyckoff 箱體假突破獵殺</option>
+              <optgroup label="⚖️ 帳號二：Pod B2 現貨優先混合 (500U)">
+                <option value="pod_b2_hybrid">Pod B2：1D 現貨優先 + 15% 偏離緩衝帶</option>
               </optgroup>
             </select>
           </div>
@@ -191,8 +226,14 @@
         </div>
 
         <div class="ohlcv-bar mono">
-          <div class="ohlcv-items" id="crosshair-ohlcv"><span>時間: --</span><span>收: --</span><span>盤勢: --</span></div>
-          <div style="color:var(--text-secondary);" id="overlay-param-hint">雙盤配置: --</div>
+          <div class="ohlcv-items" id="crosshair-ohlcv">
+            <span>時間: --</span>
+            <span>收: --</span>
+            <span>盤勢: --</span>
+          </div>
+          <div style="color:var(--text-secondary);" id="overlay-param-hint">
+            雙盤配置: --
+          </div>
         </div>
 
         <div id="kline-container" class="kline-container"></div>
@@ -205,17 +246,27 @@
 
       <div class="panel">
         <div class="panel-header">
-          <div class="panel-title">🎯 K線回測進出場紀錄 <span style="font-size:11px;color:var(--text-secondary);font-weight:400;">(點卡片縮放定位)</span></div>
+          <div class="panel-title">
+            🎯 K線回測進出場紀錄
+            <span style="font-size:11px;color:var(--text-secondary);font-weight:400;">(點卡片縮放定位)</span>
+          </div>
           <span class="mono" style="font-size:11.5px;color:var(--gold);" id="coin-bt-badge">--</span>
         </div>
+
         <div class="trade-list-summary mono" id="coin-bt-summary">
-          <div>報酬: <b>--</b></div><div>Sharpe: <b>--</b></div><div>勝率: <b>--</b></div>
-          <div>趨勢獲利: <b>--</b></div><div>盤整獲利: <b>--</b></div><div>筆數: <b>--</b></div>
+          <div>報酬: <b>--</b></div>
+          <div>Sharpe: <b>--</b></div>
+          <div>勝率: <b>--</b></div>
+          <div>趨勢獲利: <b>--</b></div>
+          <div>盤整獲利: <b>--</b></div>
+          <div>筆數: <b>--</b></div>
         </div>
+
         <div class="trade-scroll" id="coin-trades-list"></div>
       </div>
     </section>
 
+    <!-- 跨時區全面覆盤評比區 -->
     <section class="dual-grid" data-msec="postmortem">
       <div class="panel">
         <div class="panel-header">
@@ -224,7 +275,20 @@
         </div>
         <div class="table-wrap">
           <table class="quant-table mono">
-            <thead><tr><th>覆盤名次 / K線時區</th><th>雙盤總報酬</th><th>夏普 Sharpe</th><th>最大回撤</th><th>勝率</th><th>獲利因子</th><th>交易筆數</th><th>手續費耗損</th><th>趨勢盤最強策略</th><th>盤整盤最強策略</th></tr></thead>
+            <thead>
+              <tr>
+                <th>覆盤名次 / K線時區</th>
+                <th>雙盤總報酬</th>
+                <th>夏普 Sharpe</th>
+                <th>最大回撤</th>
+                <th>勝率</th>
+                <th>獲利因子</th>
+                <th>交易筆數</th>
+                <th>手續費耗損</th>
+                <th>趨勢盤最強策略</th>
+                <th>盤整盤最強策略</th>
+              </tr>
+            </thead>
             <tbody id="tf-postmortem-tbody"></tbody>
           </table>
         </div>
@@ -237,92 +301,248 @@
         </div>
         <div class="table-wrap">
           <table class="quant-table mono">
-            <thead><tr><th>全球交易時段 (UTC+8)</th><th>觸發筆數</th><th>勝率 Win%</th><th>單筆平均報酬</th><th>累計淨利</th><th>獲利因子 PF</th></tr></thead>
+            <thead>
+              <tr>
+                <th>全球交易時段 (UTC+8)</th>
+                <th>觸發筆數</th>
+                <th>勝率 Win%</th>
+                <th>單筆平均報酬</th>
+                <th>累計淨利</th>
+                <th>獲利因子 PF</th>
+              </tr>
+            </thead>
             <tbody id="session-postmortem-tbody"></tbody>
           </table>
         </div>
       </div>
     </section>
 
+    <!-- 雙盤分治雙擂台 -->
     <section class="dual-grid" data-msec="arena">
       <div class="panel">
-        <div class="panel-header"><div class="panel-title">🔥 【趨勢盤賽區】四大趨勢策略競爭排行榜</div><span class="regime-pill TREND">TREND ARENA</span></div>
+        <div class="panel-header">
+          <div class="panel-title">🔥 【趨勢盤賽區】四大趨勢策略競爭排行榜</div>
+          <span class="regime-pill TREND">TREND ARENA</span>
+        </div>
         <div class="table-wrap">
           <table class="quant-table mono">
-            <thead><tr><th>賽區名次 / 策略</th><th>優化前報酬</th><th>優化後報酬</th><th>Sharpe</th><th>最大回撤</th><th>勝率</th><th>獲利因子</th><th>交易數</th></tr></thead>
+            <thead>
+              <tr>
+                <th>賽區名次 / 策略</th>
+                <th>優化前報酬</th>
+                <th>優化後報酬</th>
+                <th>Sharpe</th>
+                <th>最大回撤</th>
+                <th>勝率</th>
+                <th>獲利因子</th>
+                <th>交易數</th>
+              </tr>
+            </thead>
             <tbody id="trend-lb-tbody"></tbody>
           </table>
         </div>
       </div>
 
       <div class="panel">
-        <div class="panel-header"><div class="panel-title">⚖️ 【盤整盤賽區】四大震盪策略競爭排行榜</div><span class="regime-pill RANGE">RANGE ARENA</span></div>
+        <div class="panel-header">
+          <div class="panel-title">⚖️ 【盤整盤賽區】四大震盪策略競爭排行榜</div>
+          <span class="regime-pill RANGE">RANGE ARENA</span>
+        </div>
         <div class="table-wrap">
           <table class="quant-table mono">
-            <thead><tr><th>賽區名次 / 策略</th><th>優化前報酬</th><th>優化後報酬</th><th>Sharpe</th><th>最大回撤</th><th>勝率</th><th>獲利因子</th><th>交易數</th></tr></thead>
+            <thead>
+              <tr>
+                <th>賽區名次 / 策略</th>
+                <th>優化前報酬</th>
+                <th>優化後報酬</th>
+                <th>Sharpe</th>
+                <th>最大回撤</th>
+                <th>勝率</th>
+                <th>獲利因子</th>
+                <th>交易數</th>
+              </tr>
+            </thead>
             <tbody id="range-lb-tbody"></tbody>
           </table>
         </div>
       </div>
     </section>
 
+    <!-- 總排行榜 -->
     <section class="panel" data-msec="arena">
-      <div class="panel-header"><div class="panel-title">🏆 雙盤自適應引擎 vs 八大單一策略 總錦標賽排行榜（黃金時區：<span id="lb-opt-tf" class="gold">--</span>）</div></div>
+      <div class="panel-header">
+        <div class="panel-title">
+          🏆 雙盤自適應引擎 vs 八大單一策略 總錦標賽排行榜（黃金時區：<span id="lb-opt-tf" class="gold">--</span>）
+        </div>
+      </div>
       <div class="table-wrap">
         <table class="quant-table mono" id="leaderboard-table">
-          <thead><tr><th>總排名 / 策略名稱</th><th>適用盤勢</th><th>最終模擬淨值</th><th>優化前報酬</th><th>優化後報酬</th><th>優化提升</th><th>年化 CAGR</th><th>夏普 Sharpe</th><th>索提諾 Sortino</th><th>最大回撤 MDD</th><th>勝率 Win%</th><th>獲利因子 PF</th><th>盈虧比</th><th>總交易數</th><th>手續費成本</th></tr></thead>
+          <thead>
+            <tr>
+              <th>總排名 / 策略名稱</th>
+              <th>適用盤勢</th>
+              <th>最終模擬淨值</th>
+              <th>優化前報酬</th>
+              <th>優化後報酬</th>
+              <th>優化提升</th>
+              <th>年化 CAGR</th>
+              <th>夏普 Sharpe</th>
+              <th>索提諾 Sortino</th>
+              <th>最大回撤 MDD</th>
+              <th>勝率 Win%</th>
+              <th>獲利因子 PF</th>
+              <th>盈虧比</th>
+              <th>總交易數</th>
+              <th>手續費成本</th>
+            </tr>
+          </thead>
           <tbody id="leaderboard-tbody"></tbody>
         </table>
       </div>
     </section>
 
+    <!-- 淨值曲線 + 水下回撤圖 -->
     <section class="dual-grid" data-msec="arena">
       <div class="panel">
-        <div class="panel-header"><div class="panel-title">📈 雙盤自適應引擎 vs 趨勢/盤整策略 淨值曲線比較</div><button class="btn" id="btn-eq-mode" onclick="toggleEquityComparisonMode()">切換：優化前後對比</button></div>
-        <div class="chart-box"><canvas id="equityChart"></canvas></div>
+        <div class="panel-header">
+          <div class="panel-title">📈 雙盤自適應引擎 vs 趨勢/盤整策略 淨值曲線比較</div>
+          <button class="btn" id="btn-eq-mode" onclick="toggleEquityComparisonMode()">切換：優化前後對比</button>
+        </div>
+        <div class="chart-box">
+          <canvas id="equityChart"></canvas>
+        </div>
       </div>
+
       <div class="panel">
-        <div class="panel-header"><div class="panel-title">🌊 水下回撤風險曲線（Underwater Drawdown %）</div></div>
-        <div class="chart-box"><canvas id="drawdownChart"></canvas></div>
+        <div class="panel-header">
+          <div class="panel-title">🌊 水下回撤風險曲線（Underwater Drawdown %）</div>
+        </div>
+        <div class="chart-box">
+          <canvas id="drawdownChart"></canvas>
+        </div>
       </div>
     </section>
 
+    <!-- 熱力矩陣 -->
     <section class="panel" data-msec="arena">
-      <div class="panel-header"><div class="panel-title">🔥 前十大成交量幣種 × 雙盤八大策略績效熱力矩陣（點格子直接看 K 線買賣點）</div></div>
-      <div class="table-wrap"><table class="quant-table mono" id="heatmap-table"><thead><tr id="heatmap-thead-row"></tr></thead><tbody id="heatmap-tbody"></tbody></table></div>
+      <div class="panel-header">
+        <div class="panel-title">🔥 前十大成交量幣種 × 雙盤八大策略績效熱力矩陣（點格子直接看 K 線買賣點）</div>
+      </div>
+      <div class="table-wrap">
+        <table class="quant-table mono" id="heatmap-table">
+          <thead>
+            <tr id="heatmap-thead-row"></tr>
+          </thead>
+          <tbody id="heatmap-tbody"></tbody>
+        </table>
+      </div>
     </section>
 
+    <!-- 單筆報酬分佈 + 四大時區對比圖 (歸入覆盤分頁) -->
     <section class="dual-grid" data-msec="postmortem">
-      <div class="panel"><div class="panel-header"><div class="panel-title">📊 雙盤交易報酬率分佈直方圖（PnL Distribution）</div></div><div class="chart-box-sm"><canvas id="pnlDistChart"></canvas></div></div>
-      <div class="panel"><div class="panel-header"><div class="panel-title">⏱️ 四大時區（15m / 30m / 1h / 4h）報酬與夏普率視覺化對比</div></div><div class="chart-box-sm"><canvas id="tfCompareChart"></canvas></div></div>
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-title">📊 雙盤交易報酬率分佈直方圖（PnL Distribution）</div>
+        </div>
+        <div class="chart-box-sm">
+          <canvas id="pnlDistChart"></canvas>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-title">⏱️ 四大時區（15m / 30m / 1h / 4h）報酬與夏普率視覺化對比</div>
+        </div>
+        <div class="chart-box-sm">
+          <canvas id="tfCompareChart"></canvas>
+        </div>
+      </div>
     </section>
 
+    <!-- 自動化交易即時持倉、雷達與日誌 (歸入手機 Tab 2 持倉分頁) -->
     <section class="dual-grid" data-msec="bot">
       <div class="panel">
-        <div class="panel-header"><div class="panel-title">🤖 雙盤自動化機器人當前持倉部位（即時浮動損益）</div><div class="mono" id="bot-account-summary" style="font-size:12px;color:var(--cyan);">模擬帳戶淨值: $100,000.00</div></div>
-        <div class="table-wrap"><table class="quant-table mono"><thead><tr><th>幣種 / 方向</th><th>開倉盤勢與策略</th><th>時區</th><th>進場均價</th><th>即時標記價</th><th>倉位規模</th><th>停損 / 停利</th><th>未實現損益</th><th>操作</th></tr></thead><tbody id="bot-positions-tbody"></tbody></table></div>
+        <div class="panel-header">
+          <div class="panel-title">🤖 雙盤自動化機器人當前持倉部位（即時浮動損益）</div>
+          <div class="mono" id="bot-account-summary" style="font-size:12px;color:var(--cyan);">
+            模擬帳戶淨值: $100,000.00
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="quant-table mono">
+            <thead>
+              <tr>
+                <th>幣種 / 方向</th>
+                <th>開倉盤勢與策略</th>
+                <th>時區</th>
+                <th>進場均價</th>
+                <th>即時標記價</th>
+                <th>倉位規模</th>
+                <th>停損 / 停利</th>
+                <th>未實現損益</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="bot-positions-tbody"></tbody>
+          </table>
+        </div>
       </div>
+
       <div class="panel">
-        <div class="panel-header"><div class="panel-title">📡 前十大幣種即時盤勢診斷與當班策略雷達</div></div>
-        <div class="table-wrap" style="max-height:290px;overflow-y:auto;"><table class="quant-table mono"><thead><tr><th>幣種</th><th>當前盤勢</th><th>當班冠軍策略</th><th>最適時區</th><th>共振態度</th></tr></thead><tbody id="radar-tbody"></tbody></table></div>
+        <div class="panel-header">
+          <div class="panel-title">📡 前十大幣種即時盤勢診斷與當班策略雷達</div>
+        </div>
+        <div class="table-wrap" style="max-height:290px;overflow-y:auto;">
+          <table class="quant-table mono">
+            <thead>
+              <tr>
+                <th>幣種</th>
+                <th>當前盤勢</th>
+                <th>當班冠軍策略</th>
+                <th>最適時區</th>
+                <th>共振態度</th>
+              </tr>
+            </thead>
+            <tbody id="radar-tbody"></tbody>
+          </table>
+        </div>
       </div>
     </section>
 
     <section class="panel" data-msec="bot">
-      <div class="panel-header"><div class="panel-title">📝 雙盤切換巡檢與訊號執行日誌（Live Execution Log）</div><span class="mono" style="font-size:11px;color:var(--text-secondary);" id="bot-scan-counter">巡檢次數: 0</span></div>
+      <div class="panel-header">
+        <div class="panel-title">📝 雙盤切換巡檢與訊號執行日誌（Live Execution Log）</div>
+        <span class="mono" style="font-size:11px;color:var(--text-secondary);" id="bot-scan-counter">巡檢次數: 0</span>
+      </div>
       <div class="bot-log-list" id="bot-log-list"></div>
     </section>
 
   </main>
 
+  <!-- 手機版專屬底部五分頁原生導覽列 -->
   <nav class="mobile-tabbar" id="mobile-tabbar">
-    <button class="m-tab active" data-tab="chart" onclick="switchMobileTab('chart')"><span class="m-ico">📈</span><span>盯盤K線</span></button>
-    <button class="m-tab" data-tab="bot" onclick="switchMobileTab('bot')"><span class="m-ico">🤖</span><span>即時持倉</span></button>
-    <button class="m-tab" data-tab="arena" onclick="switchMobileTab('arena')"><span class="m-ico">🏆</span><span>雙盤擂台</span></button>
-    <button class="m-tab" data-tab="postmortem" onclick="switchMobileTab('postmortem')"><span class="m-ico">⏱️</span><span>時區覆盤</span></button>
-    <button class="m-tab" data-tab="settings" onclick="switchMobileTab('settings')"><span class="m-ico">🔔</span><span>推播/App</span></button>
+    <button class="m-tab active" data-tab="chart" onclick="switchMobileTab('chart')">
+      <span class="m-ico">📈</span>
+      <span>盯盤K線</span>
+    </button>
+    <button class="m-tab" data-tab="bot" onclick="switchMobileTab('bot')">
+      <span class="m-ico">🤖</span>
+      <span>即時持倉</span>
+    </button>
+    <button class="m-tab" data-tab="arena" onclick="switchMobileTab('arena')">
+      <span class="m-ico">🏆</span>
+      <span>雙盤擂台</span>
+    </button>
+    <button class="m-tab" data-tab="postmortem" onclick="switchMobileTab('postmortem')">
+      <span class="m-ico">⏱️</span>
+      <span>時區覆盤</span>
+    </button>
+    <button class="m-tab" data-tab="settings" onclick="switchMobileTab('settings')">
+      <span class="m-ico">🔔</span>
+      <span>推播/App</span>
+    </button>
   </nav>
 
-  <script src="/static/app.js?v=3.0"></script>
+  <script src="/static/app.js?v=4.0"></script>
 </body>
 </html>

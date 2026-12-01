@@ -326,25 +326,27 @@ function renderVerdictBanner() {
   const r = STATE.report;
   if (!r) return;
 
-  const bestSess = (r.session_postmortem || [])[0];
-  const sessTxt = bestSess ? `${bestSess.session.split(' ')[0]} (勝率 ${bestSess.win_rate_pct}%)` : '--';
+  const ma = r.meta_allocator || {};
+  const modeTag = r.run_mode || STATE.bot?.mode || 'DRY_RUN';
+  const wA = ma.weight_pod_a !== undefined ? Math.round(ma.weight_pod_a * 100) : 50;
+  const wB = ma.weight_pod_b2 !== undefined ? Math.round(ma.weight_pod_b2 * 100) : 50;
 
   document.getElementById('verdict-badges').innerHTML = `
-    <span class="v-chip gold-chip" style="cursor:pointer;" onclick="switchInterval('${r.optimal_interval}')">
-      👑 全系統最佳黃金時區: ${r.optimal_interval}
+    <span class="v-chip gold-chip">
+      🛡️ 運行階段: ${modeTag} (${STATE.bot?.position_mode_a || 'ONE_WAY'})
     </span>
-    <span class="v-chip trend-chip" style="cursor:pointer;" onclick="switchInterval('${r.best_trend_interval}')">
-      🔥 趨勢盤最適時區: ${r.best_trend_interval}
+    <span class="v-chip trend-chip" style="cursor:pointer;" onclick="switchInterval('4h')">
+      🔥 帳號一 Pod A: $${ma.effective_budget_a ?? 500} (權重 ${wA}%)
     </span>
-    <span class="v-chip range-chip" style="cursor:pointer;" onclick="switchInterval('${r.best_range_interval}')">
-      ⚖️ 盤整盤最適時區: ${r.best_range_interval}
+    <span class="v-chip range-chip" style="cursor:pointer;" onclick="switchInterval('1d')">
+      ⚖️ 帳號二 Pod B2: $${ma.effective_budget_b ?? 500} (權重 ${wB}%)
     </span>
     <span class="v-chip">
-      🌍 最佳進場時段: ${sessTxt}
+      🎯 追單狀態機: PostOnly 15s / Swap 3m IOC
     </span>
   `;
   document.getElementById('verdict-summary-text').textContent = r.verdict_summary || '';
-  document.getElementById('lb-opt-tf').textContent = r.optimal_interval || r.interval;
+  document.getElementById('lb-opt-tf').textContent = r.optimal_interval || r.interval || '4h';
 }
 
 /* ---------- 前十大成交量幣種報價帶 ---------- */
@@ -771,6 +773,22 @@ function renderBacktestMarkersAndList() {
 
     markers.sort((a, b) => a.time - b.time);
     STATE.candleSeries.setMarkers(markers);
+
+    // 若當前標的有生效中之 4.5x ATR Chandelier Exit 吊燈止損價，直接標示於 K 線圖上
+    if (STATE.FocusedStopLine) {
+      try { STATE.candleSeries.removePriceLine(STATE.FocusedStopLine); } catch (_) {}
+      STATE.FocusedStopLine = null;
+    }
+    if (bt.chandelier_stop && Number(bt.chandelier_stop) > 0) {
+      STATE.FocusedStopLine = STATE.candleSeries.createPriceLine({
+        price: Number(bt.chandelier_stop),
+        color: '#f97316',
+        lineWidth: 2,
+        lineStyle: LightweightCharts.LineStyle.Dashed,
+        axisLabelVisible: true,
+        title: '4.5x ATR 吊燈止損 (STOP_MARKET)',
+      });
+    }
   } else {
     STATE.candleSeries.setMarkers([]);
   }
@@ -1332,14 +1350,15 @@ function renderBotSection() {
   const toggleBtn = document.getElementById('btn-toggle-bot');
   toggleBtn.className = b.is_running ? 'btn btn-success' : 'btn btn-danger';
   document.getElementById('bot-state-text').textContent = b.is_running
-    ? '雙盤自動交易運行中 (模擬實盤)'
-    : '自動交易已暫停';
+    ? `BingX 雙帳號運行中 (${b.mode || 'DRY_RUN'})`
+    : '雙帳號已暫停 (/pause)';
 
   document.getElementById('bot-account-summary').innerHTML = `
-    模擬總淨值: <b>${fmtMoney(b.total_equity)}</b>
+    合併總淨值: <b>${fmtMoney(b.total_equity)}</b>
     (<span class="${b.total_return_pct >= 0 ? 'pos' : 'neg'}">${fmtPct(b.total_return_pct)}</span>) |
-    可用保證金: ${fmtMoney(b.cash_balance, 0)} |
-    未實現損益: <b class="${b.unrealized_pnl >= 0 ? 'pos' : 'neg'}">${fmtMoney(b.unrealized_pnl)}</b>
+    帳號一(PodA): <b>${fmtMoney(b.account_a_equity ?? 500)}</b> |
+    帳號二(PodB2): <b>${fmtMoney(b.account_b_equity ?? 500)}</b> |
+    未實現: <b class="${b.unrealized_pnl >= 0 ? 'pos' : 'neg'}">${fmtMoney(b.unrealized_pnl)}</b>
   `;
   document.getElementById('bot-scan-counter').textContent = `累計自動巡檢: ${b.scan_count} 次`;
 
@@ -1423,6 +1442,17 @@ async function closeBotPosition(symbol) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ symbol }),
   }).then((r) => r.json());
+  if (res.ok) {
+    STATE.bot = res.status;
+    renderBotSection();
+  }
+}
+
+async function triggerKillAll() {
+  if (!confirm('確定要執行緊急全平 (/kill_all) 嗎？這將立即清空帳號一與帳號二所有持倉並暫停開新倉！')) {
+    return;
+  }
+  const res = await fetch('/api/bot/kill_all', { method: 'POST' }).then((r) => r.json());
   if (res.ok) {
     STATE.bot = res.status;
     renderBotSection();
