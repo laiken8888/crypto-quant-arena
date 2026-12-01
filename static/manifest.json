@@ -1,0 +1,25 @@
+{
+  "name": "Crypto Quant Arena 雙盤自動交易戰情室",
+  "short_name": "QuantArena",
+  "description": "幣安前十大成交量加密貨幣 · 趨勢盤與盤整盤雙冠軍自動交易與即時盯盤 App",
+  "start_url": "/?source=pwa",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#060911",
+  "theme_color": "#080d18",
+  "icons": [
+    {
+      "src": "/static/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/static/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
