@@ -1,6 +1,9 @@
-const CACHE_NAME = 'quant-arena-pwa-v3';
-const SHELL_ASSETS = [
+const CACHE_NAME = 'bingx-dual-pod-pwa-v5';
+const STATIC_ASSETS = [
+  '/',
   '/manifest.json',
+  '/static/styles.css?v=5.0',
+  '/static/app.js?v=5.0',
   '/static/icons/icon-192.png',
   '/static/icons/icon-512.png'
 ];
@@ -8,7 +11,7 @@ const SHELL_ASSETS = [
 self.addEventListener('install', (event) => {
   self.skipWaiting();
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(SHELL_ASSETS)).catch(() => {})
+    caches.open(CACHE_NAME).then((cache) => cache.addAll(STATIC_ASSETS).catch(() => {}))
   );
 });
 
@@ -22,10 +25,19 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
-  if (url.pathname.startsWith('/api/') || event.request.method !== 'GET') {
+  if (url.pathname.startsWith('/api/') || url.pathname === '/healthz') {
+    event.respondWith(fetch(event.request));
     return;
   }
   event.respondWith(
-    fetch(event.request).catch(() => caches.match(event.request))
+    fetch(event.request)
+      .then((res) => {
+        if (event.request.method === 'GET' && res.status === 200) {
+          const clone = res.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+        }
+        return res;
+      })
+      .catch(() => caches.match(event.request))
   );
 });

@@ -1,13 +1,13 @@
 {
-  "name": "Crypto Quant Arena 雙盤自動交易戰情室",
-  "short_name": "QuantArena",
-  "description": "幣安前十大成交量加密貨幣 · 趨勢盤與盤整盤雙冠軍自動交易與即時盯盤 App",
+  "name": "BingX 雙帳號微資金實盤戰情室",
+  "short_name": "BingX雙艙",
+  "description": "BingX 永續合約 Swap V2 + 現貨雙獨立微資金帳號 (500U Pod A + 500U Pod B2-Spot) 實盤戰情室",
   "start_url": "/?source=pwa",
   "scope": "/",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#060911",
-  "theme_color": "#080d18",
+  "background_color": "#070b14",
+  "theme_color": "#0b1120",
   "icons": [
     {
       "src": "/static/icons/icon-192.png",

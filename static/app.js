@@ -1,1707 +1,1236 @@
-/* ==========================================================================
-   Crypto Quant Arena v2 — 雙盤分治(趨勢盤/盤整盤)與跨時區自動覆盤戰情室前端核心
-   ========================================================================== */
+/* ============================================================================
+ * BingX 雙帳號微資金實盤戰情室 (500U Pod A + 500U Pod B2-Spot = 1,000U)
+ * 極簡 3 分頁實盤前端控制器 + DASHBOARD_ADMIN_PIN 授權防護
+ * ============================================================================ */
 
-const STATE = {
-  report: null,
-  bot: null,
-  selectedSymbol: 'BTCUSDT',
-  selectedInterval: '1h',
-  tzOffsetHours: 8,
-  overlayStrategy: 'regime_dual_switch',
-  showMarkers: true,
-  showEMA: true,
-  showBB: false,
-  showVWAP: false,
-  kpiScopeId: 'regime_dual_switch',
-  eqComparePreOpt: false,
+const PIN_SESSION_KEY = 'bingx_admin_pin';
 
-  candles: [],
-  candleMap: {},
-  indicators: {},
-  currentBacktest: null,
-  focusedTradeId: null,
-  priceLines: [],
-  lastPrices: {},
-
-  klineWs: null,
-  chart: null,
-  candleSeries: null,
-  volumeSeries: null,
-  ema20Series: null,
-  ema50Series: null,
-  bbUpperSeries: null,
-  bbLowerSeries: null,
-  vwapSeries: null,
-
-  equityChartInst: null,
-  ddChartInst: null,
-  pnlChartInst: null,
-  tfChartInst: null,
+const state = {
+  activeTab: 'overview',
+  equityScope: 'total', // 'total' | 'pod_a' | 'pod_b2'
+  overview: null,
+  security: { pin_configured: false, lock_read: false },
+  telegram: null,
+  lanUrl: '',
+  selectedSymbol: null, // 點擊策略卡片才載入 K 線
+  selectedInterval: '4h', // 僅支援 '4h' | '1d'
+  klinePayload: null,
+  pendingPinAction: null,
+  deferredPwaPrompt: null,
 };
 
-/* ---------- 數值與時區格式化工具 ---------- */
-function fmtPrice(p) {
-  const n = Number(p);
-  if (!isFinite(n)) return '--';
-  if (n >= 1000) return n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  if (n >= 10) return n.toFixed(3);
-  if (n >= 1) return n.toFixed(4);
-  if (n >= 0.01) return n.toFixed(5);
-  return n.toFixed(7);
+let equityChartInst = null;
+let ddChartInst = null;
+let tvChart = null;
+let tvCandleSeries = null;
+let tvEma20Series = null;
+let tvEma60Series = null;
+let tvStopPriceLine = null;
+
+// ==================== UTC+8 統一時間格式化 ====================
+function fmtUtc8Short(unixSec) {
+  const d = new Date(unixSec * 1000);
+  return new Intl.DateTimeFormat('zh-TW', {
+    timeZone: 'Asia/Taipei',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(d);
 }
 
-function fmtMoney(v, decimals = 2) {
-  const n = Number(v);
-  if (!isFinite(n)) return '--';
+function fmtUtc8Full(unixSec) {
+  const d = new Date(unixSec * 1000);
+  return new Intl.DateTimeFormat('zh-TW', {
+    timeZone: 'Asia/Taipei',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(d) + ' (UTC+8)';
+}
+
+function fmtUsd(val, digits = 2) {
+  const n = Number(val || 0);
   const sign = n < 0 ? '-' : '';
-  return sign + '$' + Math.abs(n).toLocaleString('en-US', {
-    minimumFractionDigits: decimals,
-    maximumFractionDigits: decimals,
+  return `${sign}$${Math.abs(n).toLocaleString('en-US', {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  })}`;
+}
+
+function fmtSignedUsd(val, digits = 2) {
+  const n = Number(val || 0);
+  const sign = n > 0 ? '+' : (n < 0 ? '-' : '');
+  return `${sign}$${Math.abs(n).toLocaleString('en-US', {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  })}`;
+}
+
+function fmtPrice(px) {
+  const n = Number(px || 0);
+  if (n === 0) return '—';
+  if (n >= 1000) return '$' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  if (n >= 1) return '$' + n.toFixed(4);
+  return '$' + n.toFixed(6);
+}
+
+function showToast(msg, isErr = false) {
+  const box = document.getElementById('toast-box');
+  if (!box) return;
+  box.textContent = msg;
+  box.style.borderColor = isErr ? '#f43f5e' : '#38bdf8';
+  box.classList.remove('hidden');
+  clearTimeout(box._timer);
+  box._timer = setTimeout(() => box.classList.add('hidden'), 3600);
+}
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+// ==================== 管理員 PIN 存取與授權請求 ====================
+function getSavedPin() {
+  return sessionStorage.getItem(PIN_SESSION_KEY) || '';
+}
+
+function setSavedPin(pin) {
+  if (pin) {
+    sessionStorage.setItem(PIN_SESSION_KEY, pin.trim());
+  } else {
+    sessionStorage.removeItem(PIN_SESSION_KEY);
+  }
+  renderSecurityBadges();
+}
+
+function buildAuthHeaders(extra = {}) {
+  const headers = { ...extra };
+  const pin = getSavedPin();
+  if (pin) {
+    headers['Authorization'] = `Bearer ${pin}`;
+    headers['X-Admin-Pin'] = pin;
+  }
+  return headers;
+}
+
+async function authorizedPost(url, payload = {}, actionDesc = '敏感交易或設定操作') {
+  if (!state.security.pin_configured) {
+    // 直接向後端發送一次以取得標準 403 錯誤訊息並提示使用者
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 403 && data.code === 'PIN_NOT_CONFIGURED') {
+      showToast('🔒 已阻擋：伺服器未設定 DASHBOARD_ADMIN_PIN 環境變數 (HTTP 403)', true);
+      switchTab('audit');
+      throw new Error(data.error || '未設定 DASHBOARD_ADMIN_PIN');
+    }
+  }
+
+  if (!getSavedPin()) {
+    const pin = await requestPinViaModal(actionDesc);
+    if (!pin) throw new Error('CANCELLED');
+  }
+
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+
+  if (res.status === 401) {
+    setSavedPin('');
+    const retryPin = await requestPinViaModal(`${actionDesc}（PIN 驗證失敗，請重新輸入）`);
+    if (!retryPin) throw new Error('CANCELLED');
+    const retryRes = await fetch(url, {
+      method: 'POST',
+      headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    const retryData = await retryRes.json().catch(() => ({}));
+    if (!retryRes.ok || retryData.ok === false) {
+      throw new Error(retryData.error || '操作失敗');
+    }
+    return retryData;
+  }
+
+  if (res.status === 403) {
+    showToast(`🔒 ${data.error || '權限不足 (HTTP 403)'}`, true);
+    throw new Error(data.error || 'HTTP 403');
+  }
+
+  if (!res.ok || data.ok === false) {
+    throw new Error(data.error || '執行失敗');
+  }
+  return data;
+}
+
+function requestPinViaModal(actionDesc) {
+  return new Promise((resolve) => {
+    state.pendingPinAction = resolve;
+    const modal = document.getElementById('pin-modal');
+    const desc = document.getElementById('pin-modal-desc');
+    const input = document.getElementById('pin-modal-input');
+    const err = document.getElementById('pin-modal-err');
+    desc.textContent = `您正在執行「${actionDesc}」，請輸入伺服器設定之 DASHBOARD_ADMIN_PIN 授權碼：`;
+    input.value = '';
+    err.classList.add('hidden');
+    modal.classList.remove('hidden');
+    setTimeout(() => input.focus(), 60);
   });
 }
 
-function fmtPct(v, decimals = 2, withPlus = true) {
-  const n = Number(v);
-  if (!isFinite(n)) return '--';
-  const prefix = withPlus && n > 0 ? '+' : '';
-  return prefix + n.toFixed(decimals) + '%';
-}
-
-function fmtTzDateTime(unixSec, includeYear = false) {
-  if (!unixSec) return '--';
-  const shiftedMs = (Number(unixSec) + STATE.tzOffsetHours * 3600) * 1000;
-  const d = new Date(shiftedMs);
-  const Y = d.getUTCFullYear();
-  const M = String(d.getUTCMonth() + 1).padStart(2, '0');
-  const D = String(d.getUTCDate()).padStart(2, '0');
-  const h = String(d.getUTCHours()).padStart(2, '0');
-  const m = String(d.getUTCMinutes()).padStart(2, '0');
-  return includeYear ? `${Y}-${M}-${D} ${h}:${m}` : `${M}/${D} ${h}:${m}`;
-}
-
-function getTzLabel() {
-  const h = STATE.tzOffsetHours;
-  return h >= 0 ? `UTC+${h}` : `UTC${h}`;
-}
-
-/* ---------- 全球三大盤別開休市時鐘 ---------- */
-function updateGlobalClocks() {
-  const now = new Date();
-  const utcHour = now.getUTCHours() + now.getUTCMinutes() / 60;
-  const day = now.getUTCDay();
-  const isWeekday = day >= 1 && day <= 5;
-
-  const asiaOpen = isWeekday && utcHour >= 0 && utcHour < 9;
-  const euOpen = isWeekday && utcHour >= 7 && utcHour < 16;
-  const usOpen = isWeekday && utcHour >= 13.5 && utcHour < 21;
-
-  document.getElementById('dot-asia').className = 'dot' + (asiaOpen ? ' active' : '');
-  document.getElementById('dot-eu').className = 'dot' + (euOpen ? ' active' : '');
-  document.getElementById('dot-us').className = 'dot' + (usOpen ? ' active' : '');
-
-  const shifted = new Date(now.getTime() + STATE.tzOffsetHours * 3600 * 1000);
-  const hh = String(shifted.getUTCHours()).padStart(2, '0');
-  const mm = String(shifted.getUTCMinutes()).padStart(2, '0');
-  const ss = String(shifted.getUTCSeconds()).padStart(2, '0');
-  document.getElementById('live-tz-clock').textContent = `${hh}:${mm}:${ss} (${getTzLabel()})`;
-}
-
-/* ---------- 初始化 TradingView Lightweight Charts K 線工作台 ---------- */
-function initKlineChart() {
-  const container = document.getElementById('kline-container');
-  const chart = LightweightCharts.createChart(container, {
-    width: container.clientWidth,
-    height: container.clientHeight,
-    layout: {
-      background: { type: 'solid', color: '#090e1a' },
-      textColor: '#94a3b8',
-      fontSize: 11,
-    },
-    grid: {
-      vertLines: { color: 'rgba(148, 163, 184, 0.06)' },
-      horzLines: { color: 'rgba(148, 163, 184, 0.06)' },
-    },
-    crosshair: {
-      mode: LightweightCharts.CrosshairMode.Normal,
-      vertLine: { color: 'rgba(0, 229, 255, 0.45)', labelBackgroundColor: '#0e7490' },
-      horzLine: { color: 'rgba(0, 229, 255, 0.45)', labelBackgroundColor: '#0e7490' },
-    },
-    rightPriceScale: {
-      borderColor: 'rgba(148, 163, 184, 0.16)',
-      scaleMargins: { top: 0.08, bottom: 0.22 },
-    },
-    localization: {
-      timeFormatter: (timestamp) => `${fmtTzDateTime(timestamp, true)} (${getTzLabel()})`,
-    },
-    timeScale: {
-      borderColor: 'rgba(148, 163, 184, 0.16)',
-      timeVisible: true,
-      secondsVisible: false,
-      tickMarkFormatter: (time) => fmtTzDateTime(time, false),
-    },
-  });
-
-  const candleSeries = chart.addCandlestickSeries({
-    upColor: '#10b981',
-    downColor: '#f43f5e',
-    borderUpColor: '#10b981',
-    borderDownColor: '#f43f5e',
-    wickUpColor: '#34d399',
-    wickDownColor: '#fb7185',
-  });
-
-  const volumeSeries = chart.addHistogramSeries({
-    priceFormat: { type: 'volume' },
-    priceScaleId: '',
-  });
-  volumeSeries.priceScale().applyOptions({
-    scaleMargins: { top: 0.81, bottom: 0 },
-  });
-
-  const ema20Series = chart.addLineSeries({
-    color: '#38bdf8',
-    lineWidth: 1.5,
-    priceLineVisible: false,
-    lastValueVisible: false,
-  });
-  const ema50Series = chart.addLineSeries({
-    color: '#f59e0b',
-    lineWidth: 1.5,
-    priceLineVisible: false,
-    lastValueVisible: false,
-  });
-  const bbUpperSeries = chart.addLineSeries({
-    color: 'rgba(167, 139, 250, 0.65)',
-    lineWidth: 1,
-    lineStyle: LightweightCharts.LineStyle.Dashed,
-    priceLineVisible: false,
-    lastValueVisible: false,
-  });
-  const bbLowerSeries = chart.addLineSeries({
-    color: 'rgba(167, 139, 250, 0.65)',
-    lineWidth: 1,
-    lineStyle: LightweightCharts.LineStyle.Dashed,
-    priceLineVisible: false,
-    lastValueVisible: false,
-  });
-  const vwapSeries = chart.addLineSeries({
-    color: '#ec4899',
-    lineWidth: 1.6,
-    lineStyle: LightweightCharts.LineStyle.Dotted,
-    priceLineVisible: false,
-    lastValueVisible: false,
-  });
-
-  chart.subscribeCrosshairMove((param) => {
-    if (!param || !param.time || !param.seriesData) {
-      if (STATE.candles.length > 0) {
-        renderOhlcvReadout(STATE.candles[STATE.candles.length - 1]);
-      }
+async function submitPinModal() {
+  const input = document.getElementById('pin-modal-input');
+  const err = document.getElementById('pin-modal-err');
+  const btn = document.getElementById('pin-modal-submit');
+  const pin = (input.value || '').trim();
+  if (!pin) {
+    err.textContent = '請輸入管理員 PIN 碼';
+    err.classList.remove('hidden');
+    return;
+  }
+  btn.disabled = true;
+  try {
+    const res = await fetch('/api/auth/verify', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${pin}`,
+        'X-Admin-Pin': pin,
+      },
+      body: JSON.stringify({ admin_pin: pin }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      err.textContent = data.error || 'PIN 驗證失敗';
+      err.classList.remove('hidden');
       return;
     }
-    const cData = param.seriesData.get(candleSeries);
-    if (cData) {
-      const fullBar = STATE.candleMap[param.time] || cData;
-      const vData = param.seriesData.get(volumeSeries);
-      renderOhlcvReadout({
-        time: param.time,
-        open: cData.open,
-        high: cData.high,
-        low: cData.low,
-        close: cData.close,
-        volume: vData ? vData.value : (fullBar.volume || 0),
-        regime: fullBar.regime,
-        adx: fullBar.adx,
-        chop: fullBar.chop,
-      });
+    setSavedPin(pin);
+    document.getElementById('pin-modal').classList.add('hidden');
+    showToast('🔓 管理員 PIN 驗證通過');
+    if (state.pendingPinAction) {
+      const cb = state.pendingPinAction;
+      state.pendingPinAction = null;
+      cb(pin);
     }
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function cancelPinModal() {
+  document.getElementById('pin-modal').classList.add('hidden');
+  if (state.pendingPinAction) {
+    const cb = state.pendingPinAction;
+    state.pendingPinAction = null;
+    cb(null);
+  }
+}
+
+async function verifyPinFromSettings() {
+  const input = document.getElementById('settings-pin-input');
+  const msgBox = document.getElementById('settings-pin-msg');
+  const pin = (input.value || '').trim();
+  msgBox.classList.remove('hidden', 'msg-ok', 'msg-err');
+  if (!pin) {
+    msgBox.textContent = '請先輸入 PIN 碼';
+    msgBox.classList.add('msg-err');
+    return;
+  }
+  const res = await fetch('/api/auth/verify', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${pin}`,
+      'X-Admin-Pin': pin,
+    },
+    body: JSON.stringify({ admin_pin: pin }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (res.ok && data.ok) {
+    setSavedPin(pin);
+    input.value = '';
+    msgBox.textContent = '✅ 管理員 PIN 驗證成功，當前瀏覽器工作階段已解鎖操作權限。';
+    msgBox.classList.add('msg-ok');
+    fetchOverview();
+  } else {
+    msgBox.textContent = `❌ ${data.error || '驗證失敗'}`;
+    msgBox.classList.add('msg-err');
+  }
+}
+
+function clearSavedPin() {
+  setSavedPin('');
+  const msgBox = document.getElementById('settings-pin-msg');
+  msgBox.classList.remove('hidden', 'msg-ok', 'msg-err');
+  msgBox.textContent = '🔒 已清除瀏覽器暫存之管理員授權。';
+  msgBox.classList.add('msg-ok');
+}
+
+// ==================== 分頁與彈窗切換 ====================
+function switchTab(tabName) {
+  state.activeTab = tabName;
+  document.querySelectorAll('.tab-panel').forEach((el) => {
+    el.classList.toggle('active', el.id === `tab-${tabName}`);
+  });
+  document.querySelectorAll('.tab-btn, .mnav-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.tab === tabName);
   });
 
-  window.addEventListener('resize', () => {
-    chart.applyOptions({
-      width: container.clientWidth,
-      height: container.clientHeight,
+  if (tabName === 'overview' && equityChartInst && ddChartInst) {
+    equityChartInst.resize();
+    ddChartInst.resize();
+  }
+  if (tabName === 'strategy' && tvChart) {
+    const container = document.getElementById('tv-kline-container');
+    if (container && container.clientWidth > 0) {
+      tvChart.applyOptions({ width: container.clientWidth });
+    }
+  }
+}
+
+function openSettingsModal() {
+  updateQrGuide();
+  renderSecurityBadges();
+  document.getElementById('settings-modal').classList.remove('hidden');
+}
+
+function closeModal(id) {
+  document.getElementById(id).classList.add('hidden');
+}
+
+function onBackdropClick(ev, id) {
+  if (ev.target && ev.target.id === id) {
+    if (id === 'pin-modal') cancelPinModal();
+    else closeModal(id);
+  }
+}
+
+// ==================== 主資料拉取與渲染 ====================
+async function fetchOverview() {
+  try {
+    const res = await fetch('/api/overview', { headers: buildAuthHeaders() });
+    if (res.status === 401 || res.status === 403) {
+      const errData = await res.json().catch(() => ({}));
+      state.security.pin_configured = errData.code !== 'PIN_NOT_CONFIGURED';
+      state.security.lock_read = true;
+      if (state.security.pin_configured && !getSavedPin()) {
+        const unlocked = await requestPinViaModal('檢視戰情室（伺服器已開啟 DASHBOARD_LOCK_READ 讀取鎖）');
+        if (unlocked) return fetchOverview();
+      }
+      showToast(errData.error || '戰情室已啟用讀取鎖', true);
+      return;
+    }
+
+    const payload = await res.json();
+    if (!payload.ok) return;
+
+    const loader = document.getElementById('loading-overlay');
+    if (payload.warming_up && (!payload.overview || !payload.overview.equity_curves || !payload.overview.equity_curves.total)) {
+      loader.classList.remove('hidden');
+    } else {
+      loader.classList.add('hidden');
+    }
+
+    state.security = payload.security || { pin_configured: false, lock_read: false };
+    state.telegram = payload.telegram || {};
+    state.lanUrl = payload.lan_url || window.location.origin;
+    state.overview = payload.overview;
+
+    renderAll(payload.overview);
+  } catch (err) {
+    const pill = document.getElementById('bingx-conn-pill');
+    const txt = document.getElementById('bingx-conn-text');
+    pill.className = 'status-pill conn-err';
+    txt.textContent = '連線重試中';
+  }
+}
+
+function renderAll(ov) {
+  if (!ov) return;
+  renderTopbar(ov.system);
+  renderSecurityBadges();
+  renderTab1Overview(ov);
+  renderTab2Strategy(ov.strategy_view);
+  renderTab3Audit(ov.system, ov.audit_view);
+  renderTelegramStatus(state.telegram);
+}
+
+function renderTopbar(sys) {
+  if (!sys) return;
+  document.getElementById('server-clock-sub').textContent =
+    `雙獨立帳號 500U + 500U = 1,000U · ${sys.server_time_utc8} (UTC+8)`;
+
+  const connPill = document.getElementById('bingx-conn-pill');
+  const connText = document.getElementById('bingx-conn-text');
+  if (sys.bingx_connected) {
+    connPill.className = 'status-pill conn-ok';
+    connText.textContent = `BingX 已連線 (${sys.position_mode_a || 'ONE_WAY'})`;
+  } else {
+    connPill.className = 'status-pill conn-err';
+    connText.textContent = 'BingX 同步中';
+  }
+
+  const modeBadge = document.getElementById('run-mode-badge');
+  modeBadge.textContent = sys.run_mode;
+  modeBadge.className = 'mode-badge ' + (
+    sys.run_mode === 'LIVE' ? 'mode-live' : (sys.run_mode === 'VST_DEMO' ? 'mode-vst' : 'mode-dry')
+  );
+}
+
+function renderSecurityBadges() {
+  const auditBadge = document.getElementById('audit-pin-status');
+  const warnBanner = document.getElementById('pin-unconfigured-banner');
+  const modalBadge = document.getElementById('modal-pin-badge');
+  const hasSaved = Boolean(getSavedPin());
+
+  if (!state.security.pin_configured) {
+    auditBadge.className = 'health-pill health-danger';
+    auditBadge.textContent = '🔒 未設定 PIN（預設硬阻擋寫入）';
+    warnBanner.classList.remove('hidden');
+    if (modalBadge) {
+      modalBadge.className = 'mini-pill pill-danger';
+      modalBadge.textContent = '伺服器未設定 PIN (預設拒絕寫入)';
+    }
+  } else if (hasSaved) {
+    auditBadge.className = 'health-pill health-normal';
+    auditBadge.textContent = '🔓 管理員 PIN 已授權';
+    warnBanner.classList.add('hidden');
+    if (modalBadge) {
+      modalBadge.className = 'mini-pill pill-ok';
+      modalBadge.textContent = '已授權解鎖';
+    }
+  } else {
+    auditBadge.className = 'health-pill health-warn';
+    auditBadge.textContent = '🔐 受管理員 PIN 保護中';
+    warnBanner.classList.add('hidden');
+    if (modalBadge) {
+      modalBadge.className = 'mini-pill pill-warn';
+      modalBadge.textContent = '操作時需驗證 PIN';
+    }
+  }
+}
+
+function formatHealthStatus(statusCode, ddPct) {
+  if (statusCode === 'PROBATION_20PCT' || ddPct >= 20) {
+    return { cls: 'health-pill health-danger', text: '🔴 20% 留校察看 (砍半)' };
+  }
+  if (statusCode === 'ALERT_12PCT' || ddPct >= 12) {
+    return { cls: 'health-pill health-warn', text: '🟡 12% 回撤警戒' };
+  }
+  return { cls: 'health-pill health-normal', text: '🟢 正常 (<12%)' };
+}
+
+// ==================== Tab 1：戰情總覽渲染 ====================
+function renderTab1Overview(ov) {
+  const k = ov.kpis;
+  const sys = ov.system;
+
+  // KPI 1：合併總淨值
+  const runPill = document.getElementById('kpi-run-state');
+  runPill.className = sys.is_running ? 'mini-pill pill-ok' : 'mini-pill pill-warn';
+  runPill.textContent = sys.is_running ? '🟢 巡檢運行中' : '⏸ 已暫停開新倉';
+
+  document.getElementById('kpi-total-equity').textContent = `${fmtUsd(k.combined.total_equity_usdt)} USDT`;
+
+  const cumEl = document.getElementById('kpi-cum-ret');
+  const cr = Number(k.combined.cum_return_pct || 0);
+  cumEl.textContent = `${cr >= 0 ? '+' : ''}${cr.toFixed(2)}%`;
+  cumEl.className = `mono ${cr >= 0 ? 'val-pos' : 'val-neg'}`;
+
+  const dpEl = document.getElementById('kpi-daily-pnl');
+  const dp = Number(k.combined.daily_pnl_usd || 0);
+  const dpp = Number(k.combined.daily_pnl_pct || 0);
+  dpEl.textContent = `${fmtSignedUsd(dp)} (${dpp >= 0 ? '+' : ''}${dpp.toFixed(2)}%)`;
+  dpEl.className = `mono ${dp >= 0 ? 'val-pos' : 'val-neg'}`;
+
+  document.getElementById('kpi-total-dd').textContent = `-${Number(k.combined.current_drawdown_pct || 0).toFixed(2)}%`;
+
+  // KPI 2：Pod A
+  const ha = formatHealthStatus(k.pod_a.health_status, k.pod_a.drawdown_pct);
+  const haEl = document.getElementById('kpi-poda-health');
+  haEl.className = ha.cls;
+  haEl.textContent = ha.text;
+  document.getElementById('kpi-poda-equity').textContent = fmtUsd(k.pod_a.actual_equity_usdt);
+  document.getElementById('kpi-poda-budget').textContent = fmtUsd(k.pod_a.effective_budget_usdt);
+  document.getElementById('kpi-poda-avail').textContent = fmtUsd(k.pod_a.avail_margin_usdt);
+  document.getElementById('kpi-poda-dd').textContent = `-${Number(k.pod_a.drawdown_pct || 0).toFixed(2)}%`;
+
+  // KPI 3：Pod B2-Spot
+  const hb = formatHealthStatus(k.pod_b2.health_status, k.pod_b2.drawdown_pct);
+  const hbEl = document.getElementById('kpi-podb-health');
+  hbEl.className = hb.cls;
+  hbEl.textContent = hb.text;
+  document.getElementById('kpi-podb-equity').textContent = fmtUsd(k.pod_b2.actual_equity_usdt);
+  document.getElementById('kpi-podb-ratios').textContent =
+    `${k.pod_b2.spot_ratio_pct}% / ${k.pod_b2.swap_ratio_pct}% / ${k.pod_b2.cash_ratio_pct}%`;
+  document.getElementById('kpi-podb-dd').textContent = `-${Number(k.pod_b2.drawdown_pct || 0).toFixed(2)}%`;
+  document.getElementById('bar-podb-spot').style.width = `${Math.min(100, k.pod_b2.spot_ratio_pct)}%`;
+  document.getElementById('bar-podb-swap').style.width = `${Math.min(100 - k.pod_b2.spot_ratio_pct, k.pod_b2.swap_ratio_pct)}%`;
+
+  // KPI 4：Meta-Allocator
+  document.getElementById('kpi-meta-weights').textContent =
+    `A ${k.meta_allocator.weight_pod_a_pct}% : B2 ${k.meta_allocator.weight_pod_b2_pct}%`;
+  document.getElementById('kpi-meta-countdown').textContent =
+    `${k.meta_allocator.countdown_days}天 ${k.meta_allocator.countdown_hours}小時`;
+  document.getElementById('kpi-meta-cash').textContent = `${k.meta_allocator.cash_reserve_pct}%`;
+
+  // 主淨值與回撤曲線
+  renderEquityAndDrawdownChart(ov.equity_curves || {});
+
+  // 合併即時持倉表
+  renderOpenPositionsTable(ov.open_positions || []);
+}
+
+function switchEquityScope(scope) {
+  state.equityScope = scope;
+  document.querySelectorAll('#curve-scope-group .seg-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.scope === scope);
+  });
+  if (state.overview) {
+    renderEquityAndDrawdownChart(state.overview.equity_curves || {});
+  }
+}
+
+function renderEquityAndDrawdownChart(curvesMap) {
+  const series = curvesMap[state.equityScope] || [];
+  const baseCap = state.equityScope === 'total' ? 1000 : 500;
+  const scopeTitle = state.equityScope === 'total'
+    ? '總合併 (基準 1,000.00 USDT)'
+    : (state.equityScope === 'pod_a' ? '帳號一 Pod A (基準 500.00 USDT)' : '帳號二 Pod B2-Spot (基準 500.00 USDT)');
+  document.getElementById('equity-chart-subtitle').textContent = `${scopeTitle} · 時間軸統一 UTC+8`;
+
+  const labels = series.map((pt) => fmtUtc8Short(pt.time));
+  const eqVals = series.map((pt) => pt.equity);
+  const baseVals = series.map(() => baseCap);
+  const ddVals = series.map((pt) => pt.drawdown_pct);
+
+  const eqCtx = document.getElementById('equityChart').getContext('2d');
+  const ddCtx = document.getElementById('drawdownChart').getContext('2d');
+
+  if (!equityChartInst) {
+    equityChartInst = new Chart(eqCtx, {
+      type: 'line',
+      data: {
+        labels,
+        datasets: [
+          {
+            label: '帳戶淨值 (USDT)',
+            data: eqVals,
+            borderColor: '#38bdf8',
+            backgroundColor: 'rgba(56, 189, 248, 0.12)',
+            borderWidth: 2.2,
+            pointRadius: 0,
+            pointHoverRadius: 4,
+            fill: true,
+            tension: 0.2,
+          },
+          {
+            label: '初始基準線',
+            data: baseVals,
+            borderColor: 'rgba(148, 163, 184, 0.45)',
+            borderDash: [5, 5],
+            borderWidth: 1.2,
+            pointRadius: 0,
+            fill: false,
+          },
+        ],
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        plugins: {
+          legend: { labels: { color: '#94a3b8', boxWidth: 14, font: { size: 11 } } },
+          tooltip: {
+            callbacks: {
+              label: (ctx) => `${ctx.dataset.label}: $${Number(ctx.parsed.y).toFixed(2)} USDT`,
+            },
+          },
+        },
+        scales: {
+          x: { display: false },
+          y: {
+            grid: { color: 'rgba(148, 163, 184, 0.08)' },
+            ticks: { color: '#94a3b8', callback: (v) => `$${v}` },
+          },
+        },
+      },
     });
-  });
+  } else {
+    equityChartInst.data.labels = labels;
+    equityChartInst.data.datasets[0].data = eqVals;
+    equityChartInst.data.datasets[1].data = baseVals;
+    equityChartInst.update('none');
+  }
 
-  STATE.chart = chart;
-  STATE.candleSeries = candleSeries;
-  STATE.volumeSeries = volumeSeries;
-  STATE.ema20Series = ema20Series;
-  STATE.ema50Series = ema50Series;
-  STATE.bbUpperSeries = bbUpperSeries;
-  STATE.bbLowerSeries = bbLowerSeries;
-  STATE.vwapSeries = vwapSeries;
+  if (!ddChartInst) {
+    ddChartInst = new Chart(ddCtx, {
+      type: 'line',
+      data: {
+        labels,
+        datasets: [
+          {
+            label: '水下回撤 (%)',
+            data: ddVals,
+            borderColor: '#f43f5e',
+            backgroundColor: 'rgba(244, 63, 94, 0.18)',
+            borderWidth: 1.6,
+            pointRadius: 0,
+            fill: true,
+            tension: 0.2,
+          },
+        ],
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            callbacks: {
+              label: (ctx) => `水下回撤: ${Number(ctx.parsed.y).toFixed(2)}%`,
+            },
+          },
+        },
+        scales: {
+          x: {
+            grid: { display: false },
+            ticks: { color: '#64748b', maxTicksLimit: 7, font: { size: 10 } },
+          },
+          y: {
+            max: 0,
+            suggestedMin: -5,
+            grid: { color: 'rgba(148, 163, 184, 0.08)' },
+            ticks: { color: '#f43f5e', maxTicksLimit: 4, callback: (v) => `${v}%` },
+          },
+        },
+      },
+    });
+  } else {
+    ddChartInst.data.labels = labels;
+    ddChartInst.data.datasets[0].data = ddVals;
+    ddChartInst.update('none');
+  }
 }
 
-function renderOhlcvReadout(bar) {
-  if (!bar) return;
-  const isUp = bar.close >= bar.open;
-  const cls = isUp ? 'pos' : 'neg';
-  const chgPct = bar.open > 0 ? ((bar.close - bar.open) / bar.open) * 100 : 0;
-  const regHtml = bar.regime === 1
-    ? `<span class="cyan">🔥趨勢盤 (ADX:${bar.adx ?? '--'})</span>`
-    : `<span style="color:#c4b5fd;">⚖️盤整盤 (CHOP:${bar.chop ?? '--'})</span>`;
-
-  document.getElementById('crosshair-ohlcv').innerHTML = `
-    <span>時間: <b>${fmtTzDateTime(bar.time, true)}</b></span>
-    <span>開: <b>${fmtPrice(bar.open)}</b></span>
-    <span>高: <b class="pos">${fmtPrice(bar.high)}</b></span>
-    <span>低: <b class="neg">${fmtPrice(bar.low)}</b></span>
-    <span>收: <b class="${cls}">${fmtPrice(bar.close)} (${fmtPct(chgPct)})</b></span>
-    <span>量: <b>${Number(bar.volume || 0).toLocaleString('en-US', { maximumFractionDigits: 1 })}</b></span>
-    <span>K棒狀態: <b>${regHtml}</b></span>
-  `;
-}
-
-/* ---------- 載入系統總覽與初始化畫面 ---------- */
-async function loadOverview() {
-  const res = await fetch('/api/overview');
-  const data = await res.json();
-  if (!data.ok) return;
-
-  STATE.report = data.report;
-  STATE.bot = data.bot;
-  STATE.telegram = data.telegram || {};
-  STATE.lanUrl = data.lan_url || window.location.origin;
-  renderTelegramAndQrHub();
-
-  if (data.warming_up || !STATE.report || !STATE.report.leaderboard) {
-    const msg = data.warming_up
-      ? '☁️ 雲端主機首次冷啟動中：正在背景執行跨 4 大時區（15m/30m/1h/4h）與雙盤 8 策略全面覆盤優化（約需 25~50 秒），完成後全站排行榜將自動載入...'
-      : `⚠️ 尚在等待首次回測報告生成${data.warmup_error ? ' (' + data.warmup_error + ')' : ''}，系統將自動重試...`;
-    document.getElementById('verdict-summary-text').textContent = msg;
-    if (STATE.candles.length === 0) {
-      loadSymbolChartAndBacktest(STATE.selectedSymbol, STATE.selectedInterval, true).catch(() => {});
-    }
-    setTimeout(loadOverview, 5000);
+function renderOpenPositionsTable(positions) {
+  document.getElementById('open-pos-count').textContent = `${positions.length} 筆持倉`;
+  const tbody = document.getElementById('positions-tbody');
+  if (!positions.length) {
+    tbody.innerHTML = `<tr><td colspan="9" class="empty-row">目前雙帳號無持倉部位（空倉待命或已全平）</td></tr>`;
     return;
   }
 
-  // 自動套用覆盤挑出的「全系統最佳黃金時區」
-  const optTf = STATE.report.optimal_interval || STATE.report.interval || '1h';
-  STATE.selectedInterval = optTf;
-  syncTimeframeButtons(optTf);
-
-  const top10 = STATE.report.top10_coins || [];
-  if (top10.length > 0 && !top10.some((c) => c.symbol === STATE.selectedSymbol)) {
-    STATE.selectedSymbol = top10[0].symbol;
-  }
-
-  // 預設 KPI 視角聚焦雙盤自適應引擎或排行榜第 1 名
-  if ((STATE.report.leaderboard || []).some((x) => x.id === 'regime_dual_switch')) {
-    STATE.kpiScopeId = 'regime_dual_switch';
-  } else if (STATE.report.leaderboard?.length > 0) {
-    STATE.kpiScopeId = STATE.report.leaderboard[0].id;
-  }
-
-  renderVerdictBanner();
-  renderTop10Strip();
-  renderKpiScopeTabs();
-  renderKpiCards();
-  renderTimeframeAndSessionTables();
-  renderSplitRegimeLeaderboards();
-  renderLeaderboardTable();
-  renderHeatmapTable();
-  renderEquityAndDrawdownCharts();
-  renderPnlAndTfCompareCharts();
-  renderBotSection();
-
-  await loadSymbolChartAndBacktest(STATE.selectedSymbol, STATE.selectedInterval, true);
-}
-
-function syncTimeframeButtons(activeTf) {
-  const optTf = STATE.report?.optimal_interval;
-  document.querySelectorAll('.tf-btn').forEach((btn) => {
-    const tf = btn.dataset.tf;
-    btn.classList.toggle('active', tf === activeTf);
-    btn.classList.toggle('optimal-tf', tf === optTf);
-    btn.textContent = tf === optTf ? `👑 ${tf}` : tf;
-  });
-}
-
-/* ---------- 交易員跨時區覆盤結論艙 ---------- */
-function renderVerdictBanner() {
-  const r = STATE.report;
-  if (!r) return;
-
-  const ma = r.meta_allocator || {};
-  const modeTag = r.run_mode || STATE.bot?.mode || 'DRY_RUN';
-  const wA = ma.weight_pod_a !== undefined ? Math.round(ma.weight_pod_a * 100) : 50;
-  const wB = ma.weight_pod_b2 !== undefined ? Math.round(ma.weight_pod_b2 * 100) : 50;
-
-  document.getElementById('verdict-badges').innerHTML = `
-    <span class="v-chip gold-chip">
-      🛡️ 運行階段: ${modeTag} (${STATE.bot?.position_mode_a || 'ONE_WAY'})
-    </span>
-    <span class="v-chip trend-chip" style="cursor:pointer;" onclick="switchInterval('4h')">
-      🔥 帳號一 Pod A: $${ma.effective_budget_a ?? 500} (權重 ${wA}%)
-    </span>
-    <span class="v-chip range-chip" style="cursor:pointer;" onclick="switchInterval('1d')">
-      ⚖️ 帳號二 Pod B2: $${ma.effective_budget_b ?? 500} (權重 ${wB}%)
-    </span>
-    <span class="v-chip">
-      🎯 追單狀態機: PostOnly 15s / Swap 3m IOC
-    </span>
-  `;
-  document.getElementById('verdict-summary-text').textContent = r.verdict_summary || '';
-  document.getElementById('lb-opt-tf').textContent = r.optimal_interval || r.interval || '4h';
-}
-
-/* ---------- 前十大成交量幣種報價帶 ---------- */
-function renderTop10Strip(liveTickers = null) {
-  const strip = document.getElementById('top10-strip');
-  const champsMap = {};
-  (STATE.report?.coin_champions || []).forEach((c) => {
-    champsMap[c.symbol] = c;
-  });
-
-  const list = liveTickers || STATE.report?.top10_coins || [];
-  strip.innerHTML = list.map((coin) => {
-    const sym = coin.symbol;
-    const prevP = STATE.lastPrices[sym];
-    const curP = Number(coin.last_price);
-    let flashCls = '';
-    if (prevP !== undefined && curP !== prevP) {
-      flashCls = curP > prevP ? 'flash-up' : 'flash-down';
-    }
-    STATE.lastPrices[sym] = curP;
-
-    const chg = Number(coin.price_change_pct || 0);
-    const chgCls = chg >= 0 ? 'pos' : 'neg';
-    const selectedCls = sym === STATE.selectedSymbol ? 'selected' : '';
-    const champ = champsMap[sym];
-    const regIcon = champ?.current_regime === 'TREND' ? '🔥趨勢' : '⚖️盤整';
-    const champTxt = champ
-      ? `${regIcon} · 最適${champ.optimal_coin_tf} (${fmtPct(champ.metrics.total_return_pct, 1)})`
-      : '雙盤就緒';
+  tbody.innerHTML = positions.map((p) => {
+    const sideCls = p.side === 'LONG' ? 'side-long' : (p.side === 'SHORT' ? 'side-short' : 'side-spot');
+    const upnl = Number(p.unrealized_pnl_usd || 0);
+    const upnlPct = Number(p.unrealized_pnl_pct || 0);
+    const pnlCls = upnl >= 0 ? 'val-pos' : 'val-neg';
+    const stopTxt = p.stop_price
+      ? `<span class="mono val-warn">${fmtPrice(p.stop_price)}</span> <small class="muted-note">(${escapeHtml(p.stop_note)})</small>`
+      : `<span class="muted-note">${escapeHtml(p.stop_note)}</span>`;
 
     return `
-      <div class="coin-card ${selectedCls} ${flashCls}" onclick="selectSymbol('${sym}')">
-        <div class="coin-top">
-          <span class="coin-sym">${coin.base_asset}<span style="color:var(--text-muted);font-weight:500;">/USDT</span></span>
-          <span class="coin-rank">#${coin.rank} 量</span>
-        </div>
-        <div class="coin-price mono ${chgCls}" id="card-price-${sym}">${fmtPrice(curP)}</div>
-        <div class="coin-meta mono">
-          <span class="${chgCls}">${fmtPct(chg, 2)}</span>
-          <span>$${(Number(coin.quote_volume_24h) / 1e6).toFixed(0)}M</span>
-        </div>
-        <div class="coin-champ-tag">${champTxt}</div>
-      </div>
-    `;
-  }).join('');
-
-  const activeCoin = list.find((x) => x.symbol === STATE.selectedSymbol);
-  if (activeCoin) {
-    updateHeaderLivePrice(activeCoin.last_price, activeCoin.price_change_pct);
-  }
-}
-
-function updateHeaderLivePrice(price, chgPct) {
-  const pEl = document.getElementById('chart-live-price');
-  const cEl = document.getElementById('chart-live-chg');
-  pEl.textContent = '$' + fmtPrice(price);
-  if (chgPct !== undefined && chgPct !== null) {
-    const chg = Number(chgPct);
-    pEl.className = 'mono ' + (chg >= 0 ? 'pos' : 'neg');
-    cEl.className = 'mono ' + (chg >= 0 ? 'pos' : 'neg');
-    cEl.textContent = `24h ${fmtPct(chg, 2)}`;
-  }
-}
-
-/* ---------- 八宮格量化績效指標 ---------- */
-function renderKpiScopeTabs() {
-  const wrap = document.getElementById('kpi-scope-tabs');
-  const lb = STATE.report?.leaderboard || [];
-  wrap.innerHTML = lb.map((row) => {
-    const active = row.id === STATE.kpiScopeId ? 'active' : '';
-    const icon = row.is_ensemble ? '👑 ' : row.regime_type === 'TREND' ? '🔥 ' : '⚖️ ';
-    return `<button class="scope-tab ${active}" onclick="selectKpiScope('${row.id}')">${icon}${row.short_name}</button>`;
-  }).join('');
-
-  const r = STATE.report;
-  if (r && r.optimal_interval) {
-    document.getElementById('arena-meta-summary').textContent =
-      `黃金時區: ${r.optimal_interval} | 跨 4 時區累計覆盤: ${Number(r.total_backtests_executed || 0).toLocaleString()} 次 | 運算耗時: ${r.elapsed_seconds || 0}s`;
-  }
-}
-
-function selectKpiScope(scopeId) {
-  STATE.kpiScopeId = scopeId;
-  renderKpiScopeTabs();
-  renderKpiCards();
-  renderLeaderboardTable();
-}
-
-function renderKpiCards() {
-  const lb = STATE.report?.leaderboard || [];
-  const item = lb.find((x) => x.id === STATE.kpiScopeId) || lb[0];
-  if (!item) return;
-
-  const m = item.metrics;
-  const imp = item.improvement;
-  const grid = document.getElementById('kpi-grid');
-
-  const cards = [
-    {
-      label: `模擬組合最終淨值 (${item.short_name})`,
-      value: fmtMoney(m.final_equity, 0),
-      cls: m.net_profit_usd >= 0 ? 'pos' : 'neg',
-      subL: `初始 $${(m.initial_capital / 1000).toFixed(0)}k`,
-      subR: `淨利 ${fmtMoney(m.net_profit_usd, 0)}`,
-    },
-    {
-      label: '優化後總報酬率 (30日區間)',
-      value: fmtPct(m.total_return_pct, 2),
-      cls: m.total_return_pct >= 0 ? 'pos' : 'neg',
-      subL: `優化提升 ${fmtPct(imp.return_delta_pct, 2)}`,
-      subR: `Alpha ${fmtPct(m.alpha_pct, 1)}`,
-    },
-    {
-      label: '趨勢盤 vs 盤整盤貢獻拆解',
-      value: `${m.trend_trades}筆 / ${m.range_trades}筆`,
-      cls: 'gold',
-      subL: `趨勢 ${fmtMoney(m.trend_pnl_usd, 0)}`,
-      subR: `盤整 ${fmtMoney(m.range_pnl_usd, 0)}`,
-    },
-    {
-      label: '年化夏普比率 (Daily Sharpe)',
-      value: m.sharpe_ratio.toFixed(2),
-      cls: m.sharpe_ratio >= 1.5 ? 'gold' : (m.sharpe_ratio >= 0 ? 'pos' : 'neg'),
-      subL: `Sortino ${m.sortino_ratio.toFixed(2)}`,
-      subR: `Calmar ${m.calmar_ratio.toFixed(1)}`,
-    },
-    {
-      label: '最大資金回撤 (Max Drawdown)',
-      value: '-' + m.max_drawdown_pct.toFixed(2) + '%',
-      cls: m.max_drawdown_pct <= 6 ? 'pos' : 'neg',
-      subL: `最長水下 ${m.max_dd_duration_bars} 根`,
-      subR: `趨勢佔比 ${m.trend_regime_ratio_pct}%`,
-    },
-    {
-      label: '整體勝率 (Win Rate)',
-      value: m.win_rate_pct.toFixed(1) + '%',
-      cls: m.win_rate_pct >= 50 ? 'pos' : 'cyan',
-      subL: `趨勢勝率 ${m.trend_win_rate_pct.toFixed(0)}%`,
-      subR: `盤整勝率 ${m.range_win_rate_pct.toFixed(0)}%`,
-    },
-    {
-      label: '獲利因子 (Profit Factor)',
-      value: m.profit_factor.toFixed(2),
-      cls: m.profit_factor >= 1.5 ? 'gold' : (m.profit_factor >= 1.0 ? 'pos' : 'neg'),
-      subL: `盈虧比 ${m.payoff_ratio.toFixed(2)}`,
-      subR: `連勝 ${m.max_win_streak} / 連敗 ${m.max_loss_streak}`,
-    },
-    {
-      label: '總交易筆數與手續費成本',
-      value: `${m.total_trades} 筆`,
-      cls: 'cyan',
-      subL: `多 ${m.long_trades} / 空 ${m.short_trades}`,
-      subR: `手續費 $${m.total_fees_usd.toFixed(0)}`,
-    },
-  ];
-
-  grid.innerHTML = cards.map((c) => `
-    <div class="kpi-card">
-      <div class="kpi-label">${c.label}</div>
-      <div class="kpi-value mono ${c.cls}">${c.value}</div>
-      <div class="kpi-sub mono">
-        <span>${c.subL}</span>
-        <span>${c.subR}</span>
-      </div>
-    </div>
-  `).join('');
-}
-
-/* ---------- 跨時區 (15m/30m/1h/4h) 與全球盤別覆盤表 ---------- */
-function renderTimeframeAndSessionTables() {
-  const tfRows = STATE.report?.timeframe_postmortem || [];
-  const tfBody = document.getElementById('tf-postmortem-tbody');
-
-  tfBody.innerHTML = tfRows.map((r) => {
-    const isOpt = r.rank === 1;
-    const badge = isOpt ? '👑 #1 最佳' : `#${r.rank}`;
-    const hiCls = r.interval === STATE.selectedInterval ? 'highlight-row' : '';
-    return `
-      <tr class="${hiCls}" onclick="switchInterval('${r.interval}')">
-        <td>
-          <b class="${isOpt ? 'gold' : ''}">${badge} [${r.interval}]</b>
-          <span style="color:var(--text-secondary);font-size:11px;margin-left:4px;">${r.label}</span>
+      <tr class="clickable-row" onclick="jumpToCoinKline('${escapeHtml(p.symbol)}', '${escapeHtml(p.default_tf)}')">
+        <td><span class="src-badge ${escapeHtml(p.source_cls)}">${escapeHtml(p.source_tag)}</span></td>
+        <td class="mono"><strong>${escapeHtml(p.symbol)}</strong></td>
+        <td><span class="side-tag ${sideCls}">${escapeHtml(p.side)}</span></td>
+        <td class="mono">${fmtUsd(p.notional_usd)}</td>
+        <td class="mono">${fmtPrice(p.entry_price)}</td>
+        <td class="mono">${fmtPrice(p.mark_price)}</td>
+        <td>${stopTxt}</td>
+        <td class="mono ${pnlCls}">${fmtSignedUsd(upnl)} (${upnlPct >= 0 ? '+' : ''}${upnlPct.toFixed(2)}%)</td>
+        <td onclick="event.stopPropagation()">
+          <button class="btn-mini-close" onclick="handleProtectedClosePosition('${escapeHtml(p.symbol)}', '${escapeHtml(p.account_id)}', '${escapeHtml(p.market_type)}')">平倉</button>
         </td>
-        <td class="${r.total_return_pct >= 0 ? 'pos' : 'neg'}" style="font-weight:800;">${fmtPct(r.total_return_pct, 2)}</td>
-        <td class="gold" style="font-weight:700;">${r.sharpe_ratio.toFixed(2)}</td>
-        <td class="neg">-${r.max_drawdown_pct.toFixed(2)}%</td>
-        <td>${r.win_rate_pct.toFixed(1)}%</td>
-        <td>${r.profit_factor.toFixed(2)}</td>
-        <td>${r.total_trades} 筆</td>
-        <td style="color:var(--text-secondary);">${r.fee_drag_pct.toFixed(2)}%</td>
-        <td class="cyan">${r.best_trend_strategy} (${fmtPct(r.best_trend_return_pct, 1)})</td>
-        <td style="color:#c4b5fd;">${r.best_range_strategy} (${fmtPct(r.best_range_return_pct, 1)})</td>
       </tr>
     `;
   }).join('');
-
-  const sessRows = STATE.report?.session_postmortem || [];
-  const sessBody = document.getElementById('session-postmortem-tbody');
-  sessBody.innerHTML = sessRows.map((s, idx) => `
-    <tr class="${idx === 0 ? 'highlight-row' : ''}">
-      <td><b>${idx === 0 ? '🏆 ' : ''}${s.session}</b></td>
-      <td>${s.trades} 筆</td>
-      <td class="${s.win_rate_pct >= 50 ? 'pos' : ''}" style="font-weight:700;">${s.win_rate_pct.toFixed(1)}%</td>
-      <td class="${s.avg_pnl_pct >= 0 ? 'pos' : 'neg'}">${fmtPct(s.avg_pnl_pct, 2)}</td>
-      <td class="${s.net_pnl_usd >= 0 ? 'pos' : 'neg'}" style="font-weight:700;">${fmtMoney(s.net_pnl_usd, 0)}</td>
-      <td class="gold">${s.profit_factor.toFixed(2)}</td>
-    </tr>
-  `).join('');
 }
 
-/* ---------- 雙盤分治競爭雙擂台 (趨勢 4 策略 vs 盤整 4 策略) ---------- */
-function renderSplitRegimeLeaderboards() {
-  const renderSubTable = (rows, tbodyId) => {
-    const el = document.getElementById(tbodyId);
-    el.innerHTML = (rows || []).map((r) => {
-      const m = r.metrics;
-      const bm = r.baseline_metrics || {};
-      const medal = r.regime_rank === 1 ? '🥇' : r.regime_rank === 2 ? '🥈' : r.regime_rank === 3 ? '🥉' : `#${r.regime_rank}`;
+// ==================== Tab 2：雙策略透視與連動 K 線渲染 ====================
+function renderTab2Strategy(sv) {
+  if (!sv) return;
+  const pa = sv.pod_a || {};
+  const pb = sv.pod_b2 || {};
+
+  // Pod A Net Beta 安全線 (< 0.15)
+  const betaBadge = document.getElementById('poda-beta-badge');
+  const betaRatio = Number(pa.net_beta_ratio || 0);
+  if (pa.is_beta_safe) {
+    betaBadge.className = 'health-pill health-normal';
+    betaBadge.textContent = `🟢 Net Beta ${(betaRatio * 100).toFixed(1)}% (<15% 安全線)`;
+  } else {
+    betaBadge.className = 'health-pill health-warn';
+    betaBadge.textContent = `🟡 Net Beta ${(betaRatio * 100).toFixed(1)}% (偏離警示)`;
+  }
+
+  document.getElementById('poda-next-rebal').textContent = `下次 72H 調倉：約 ${pa.next_72h_hours ?? 72} 小時後`;
+  document.getElementById('poda-netting-note').textContent = `內部倉位互抵省額：${fmtUsd(pa.netting_saved_usdt || 0)}`;
+
+  // 做多 3 檔 vs 做空 3 檔
+  const renderMomList = (arr, isLong) => {
+    if (!arr || !arr.length) {
+      return `<div class="muted-note">目前無符合條件標的</div>`;
+    }
+    return arr.map((item) => {
+      const selCls = state.selectedSymbol === item.symbol ? 'selected-coin' : '';
       return `
-        <tr onclick="onOverlayStrategyChange('${r.id}'); document.getElementById('overlay-strategy-select').value='${r.id}';">
-          <td>
-            <span>${medal}</span>
-            <span class="strat-dot" style="background:${r.color};margin-left:4px;"></span>
-            <b>${r.short_name}</b>
-          </td>
-          <td class="${(bm.total_return_pct || 0) >= 0 ? 'pos' : 'neg'}">${fmtPct(bm.total_return_pct || 0, 2)}</td>
-          <td class="${m.total_return_pct >= 0 ? 'pos' : 'neg'}" style="font-weight:800;">${fmtPct(m.total_return_pct, 2)}</td>
-          <td class="gold">${m.sharpe_ratio.toFixed(2)}</td>
-          <td class="neg">-${m.max_drawdown_pct.toFixed(2)}%</td>
-          <td>${m.win_rate_pct.toFixed(1)}%</td>
-          <td>${m.profit_factor.toFixed(2)}</td>
-          <td>${m.total_trades}</td>
-        </tr>
+        <div class="coin-select-row ${selCls}" onclick="selectCoinForKline('${escapeHtml(item.symbol)}', '4h')">
+          <div>
+            <strong class="mono">#${item.rank} ${escapeHtml(item.symbol)}</strong>
+            <span class="muted-note"> · Beta ${Number(item.beta).toFixed(2)}</span>
+          </div>
+          <div class="mono">
+            <span class="${isLong ? 'val-pos' : 'val-neg'}">分數 ${Number(item.score).toFixed(3)}</span>
+            <span class="muted-note"> · ${fmtUsd(item.notional_usd)}</span>
+          </div>
+        </div>
       `;
     }).join('');
   };
 
-  renderSubTable(STATE.report?.trend_leaderboard, 'trend-lb-tbody');
-  renderSubTable(STATE.report?.range_leaderboard, 'range-lb-tbody');
-}
+  document.getElementById('poda-long-list').innerHTML = renderMomList(pa.long_legs, true);
+  document.getElementById('poda-short-list').innerHTML = renderMomList(pa.short_legs, false);
 
-/* ---------- 載入指定幣種 K 線與雙盤回測進出場標記 ---------- */
-async function selectSymbol(symbol) {
-  STATE.selectedSymbol = symbol;
-  STATE.focusedTradeId = null;
-  if (window.innerWidth <= 920) {
-    switchMobileTab('chart');
-  }
-  renderTop10Strip();
-  await loadSymbolChartAndBacktest(symbol, STATE.selectedInterval, true);
-}
+  // 前 4 大主流幣 4H-120 期突破卡片
+  const majorsGrid = document.getElementById('poda-majors-grid');
+  majorsGrid.innerHTML = (pa.majors_4h || []).map((m) => {
+    const selCls = state.selectedSymbol === m.symbol && state.selectedInterval === '4h' ? 'selected-coin' : '';
+    const stateCls = m.side === 1 ? 'pill-ok' : (m.side === -1 ? 'pill-danger' : 'pill-info');
+    return `
+      <div class="major-card ${selCls}" onclick="selectCoinForKline('${escapeHtml(m.symbol)}', '4h')">
+        <div class="mc-top">
+          <span class="mc-sym mono">${escapeHtml(m.symbol)}</span>
+          <span class="mini-pill ${stateCls}">${escapeHtml(m.state_label)}</span>
+        </div>
+        <div class="mc-meta">
+          <span>最新價</span>
+          <strong class="mono">${fmtPrice(m.last_price)}</strong>
+        </div>
+        <div class="mc-meta">
+          <span>4.5x ATR 吊燈止損</span>
+          <strong class="mono val-warn">${m.chandelier_stop > 0 ? fmtPrice(m.chandelier_stop) : '待突破掛載'}</strong>
+        </div>
+      </div>
+    `;
+  }).join('');
 
-async function switchInterval(interval) {
-  STATE.selectedInterval = interval;
-  syncTimeframeButtons(interval);
-  renderTimeframeAndSessionTables();
-  await loadSymbolChartAndBacktest(STATE.selectedSymbol, interval, true);
-}
-
-async function applyCoinOptimalTf() {
-  const champ = (STATE.report?.coin_champions || []).find((c) => c.symbol === STATE.selectedSymbol);
-  if (champ && champ.optimal_coin_tf) {
-    await switchInterval(champ.optimal_coin_tf);
-  }
-}
-
-async function loadSymbolChartAndBacktest(symbol, interval, fitRange = false) {
-  document.getElementById('chart-symbol-title').textContent = symbol;
-  clearFocusedTrade();
-
-  const champInfo = (STATE.report?.coin_champions || []).find((c) => c.symbol === symbol);
-  if (champInfo) {
-    document.getElementById('chart-champ-badge').textContent =
-      `🏆 趨勢王: ${champInfo.trend_champion_name} ⇄ 盤整王: ${champInfo.range_champion_name}`;
-    document.getElementById('btn-coin-best-tf').textContent =
-      `👑 本幣最佳時區: ${champInfo.optimal_coin_tf} (${fmtPct(champInfo.optimal_coin_tf_return_pct, 1)})`;
-  }
-
-  const [klRes, btRes] = await Promise.all([
-    fetch(`/api/klines?symbol=${symbol}&interval=${interval}&limit=1000`).then((r) => r.json()),
-    fetch(`/api/backtest_overlay?symbol=${symbol}&strategy=${STATE.overlayStrategy}&interval=${interval}&limit=1000`).then((r) => r.json()),
-  ]);
-
-  if (klRes.ok) {
-    STATE.candles = klRes.candles || [];
-    STATE.candleMap = {};
-    STATE.candles.forEach((c) => { STATE.candleMap[c.time] = c; });
-    STATE.indicators = klRes.indicators || {};
-
-    if (klRes.latest_regime) {
-      const lr = klRes.latest_regime;
-      const regBadge = document.getElementById('chart-regime-badge');
-      regBadge.className = `regime-pill ${lr.regime}`;
-      regBadge.textContent = lr.regime === 'TREND'
-        ? `${lr.regime_label} (ADX:${lr.adx} · 強度:${lr.regime_score})`
-        : `${lr.regime_label} (CHOP:${lr.chop} · 震盪箱體)`;
-    }
-
-    const sampleP = STATE.candles.length ? STATE.candles[STATE.candles.length - 1].close : 100;
-    let precision = 2;
-    let minMove = 0.01;
-    if (sampleP < 0.01) { precision = 6; minMove = 0.000001; }
-    else if (sampleP < 1) { precision = 4; minMove = 0.0001; }
-    else if (sampleP < 20) { precision = 3; minMove = 0.001; }
-
-    STATE.candleSeries.applyOptions({
-      priceFormat: { type: 'price', precision, minMove },
-    });
-
-    STATE.candleSeries.setData(STATE.candles);
-    STATE.volumeSeries.setData(
-      STATE.candles.map((c) => ({
-        time: c.time,
-        value: c.volume,
-        color: c.close >= c.open ? 'rgba(16, 185, 129, 0.38)' : 'rgba(244, 63, 94, 0.38)',
-      }))
-    );
-
-    applyOverlayIndicators();
-    if (STATE.candles.length > 0) {
-      const lastBar = STATE.candles[STATE.candles.length - 1];
-      renderOhlcvReadout(lastBar);
-      updateHeaderLivePrice(lastBar.close, champInfo?.price_change_pct);
-    }
-    if (fitRange && STATE.candles.length > 180) {
-      const len = STATE.candles.length;
-      STATE.chart.timeScale().setVisibleRange({
-        from: STATE.candles[Math.max(0, len - 200)].time,
-        to: STATE.candles[len - 1].time,
-      });
-    } else if (fitRange) {
-      STATE.chart.timeScale().fitContent();
-    }
-  }
-
-  if (btRes.ok && btRes.backtest) {
-    STATE.currentBacktest = btRes.backtest;
-    renderBacktestMarkersAndList();
-  }
-
-  connectBinanceKlineWS(symbol, interval);
-}
-
-function applyOverlayIndicators() {
-  const ind = STATE.indicators || {};
-  STATE.ema20Series.setData(STATE.showEMA ? (ind.ema20 || []) : []);
-  STATE.ema50Series.setData(STATE.showEMA ? (ind.ema50 || []) : []);
-  STATE.bbUpperSeries.setData(STATE.showBB ? (ind.bb_upper || []) : []);
-  STATE.bbLowerSeries.setData(STATE.showBB ? (ind.bb_lower || []) : []);
-  STATE.vwapSeries.setData(STATE.showVWAP ? (ind.vwap || []) : []);
-}
-
-/* ---------- 將雙盤回測進出場點位渲染至 K 線圖與側邊明細 ---------- */
-function snapToCandleTime(targetSec) {
-  const arr = STATE.candles;
-  if (!arr || arr.length === 0) return targetSec;
-  let lo = 0;
-  let hi = arr.length - 1;
-  let ans = arr[0].time;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    if (arr[mid].time <= targetSec) {
-      ans = arr[mid].time;
-      lo = mid + 1;
-    } else {
-      hi = mid - 1;
-    }
-  }
-  return ans;
-}
-
-function renderBacktestMarkersAndList() {
-  const bt = STATE.currentBacktest;
-  if (!bt) return;
-
-  const m = bt.metrics;
-  const trades = bt.trades || [];
-  const earliestCandleTime = STATE.candles.length ? STATE.candles[0].time : 0;
-
-  const paramPairs = Object.entries(bt.params || {})
-    .map(([k, v]) => `${k}=${v}`)
-    .join(', ');
-  document.getElementById('overlay-param-hint').textContent =
-    `${bt.short_name} @ ${bt.interval} | 參數: { ${paramPairs} }`;
-
-  document.getElementById('coin-bt-badge').textContent = `${bt.short_name} (${bt.interval})`;
-  document.getElementById('coin-bt-summary').innerHTML = `
-    <div>總報酬: <b class="${m.total_return_pct >= 0 ? 'pos' : 'neg'}">${fmtPct(m.total_return_pct, 2)}</b></div>
-    <div>Sharpe: <b class="gold">${m.sharpe_ratio.toFixed(2)}</b></div>
-    <div>勝率: <b>${m.win_rate_pct.toFixed(1)}%</b></div>
-    <div>趨勢獲利: <b class="${m.trend_pnl_usd >= 0 ? 'cyan' : 'neg'}">${fmtMoney(m.trend_pnl_usd, 0)}</b></div>
-    <div>盤整獲利: <b style="color:#c4b5fd;">${fmtMoney(m.range_pnl_usd, 0)}</b></div>
-    <div>筆數: <b>${m.total_trades} 筆</b></div>
-  `;
-
-  if (STATE.showMarkers && STATE.candles.length > 0) {
-    const markers = [];
-    trades.forEach((t) => {
-      if (t.exit_time < earliestCandleTime) return;
-      const eTime = snapToCandleTime(t.entry_time);
-      const xTime = snapToCandleTime(t.exit_time);
-      const isLong = t.side === 'LONG';
-      const isWin = t.pnl_usd >= 0;
-      const regTag = t.regime_at_entry === 'TREND' ? '趨勢' : '盤整';
-
-      if (t.entry_time >= earliestCandleTime) {
-        markers.push({
-          time: eTime,
-          position: isLong ? 'belowBar' : 'aboveBar',
-          color: isLong ? '#10b981' : '#f43f5e',
-          shape: isLong ? 'arrowUp' : 'arrowDown',
-          text: `[${regTag}]${isLong ? '多' : '空'}#${t.trade_id}`,
-        });
-      }
-
-      markers.push({
-        time: xTime,
-        position: isLong ? 'aboveBar' : 'belowBar',
-        color: isWin ? '#fbbf24' : '#fb7185',
-        shape: 'circle',
-        text: `出#${t.trade_id}(${fmtPct(t.pnl_pct, 1)})`,
-      });
-    });
-
-    markers.sort((a, b) => a.time - b.time);
-    STATE.candleSeries.setMarkers(markers);
-
-    // 若當前標的有生效中之 4.5x ATR Chandelier Exit 吊燈止損價，直接標示於 K 線圖上
-    if (STATE.FocusedStopLine) {
-      try { STATE.candleSeries.removePriceLine(STATE.FocusedStopLine); } catch (_) {}
-      STATE.FocusedStopLine = null;
-    }
-    if (bt.chandelier_stop && Number(bt.chandelier_stop) > 0) {
-      STATE.FocusedStopLine = STATE.candleSeries.createPriceLine({
-        price: Number(bt.chandelier_stop),
-        color: '#f97316',
-        lineWidth: 2,
-        lineStyle: LightweightCharts.LineStyle.Dashed,
-        axisLabelVisible: true,
-        title: '4.5x ATR 吊燈止損 (STOP_MARKET)',
-      });
-    }
+  // Pod B2-Spot 緩衝帶與 3 張小卡
+  const bufBadge = document.getElementById('podb-buffer-badge');
+  if (pb.portfolio_buffer_locked) {
+    bufBadge.className = 'mini-pill pill-ok';
+    bufBadge.textContent = `🔒 15% 緩衝帶鎖倉省手續費中 (總偏離 ${pb.total_deviation_pct}%)`;
   } else {
-    STATE.candleSeries.setMarkers([]);
+    bufBadge.className = 'mini-pill pill-info';
+    bufBadge.textContent = `⚡ 15% 偏離緩衝帶監控中 (當前偏離 ${pb.total_deviation_pct}%)`;
   }
 
-  const listEl = document.getElementById('coin-trades-list');
-  if (trades.length === 0) {
-    listEl.innerHTML = `<div style="padding:20px;text-align:center;color:var(--text-muted);">此時區與盤勢條件下暫無觸發交易紀錄</div>`;
-    return;
-  }
-
-  const reversed = [...trades].reverse();
-  listEl.innerHTML = reversed.map((t) => {
-    const isWin = t.pnl_usd >= 0;
-    const focused = STATE.focusedTradeId === t.trade_id ? 'focused' : '';
-    const isTrend = t.regime_at_entry === 'TREND';
-    const regBadge = isTrend
-      ? `<span class="regime-pill TREND" style="font-size:9.5px;padding:1px 5px;">🔥趨勢盤</span>`
-      : `<span class="regime-pill RANGE" style="font-size:9.5px;padding:1px 5px;">⚖️盤整盤</span>`;
+  const b2Grid = document.getElementById('podb-cards-grid');
+  b2Grid.innerHTML = (pb.cards || []).map((c) => {
+    const selCls = state.selectedSymbol === c.symbol && state.selectedInterval === '1d' ? 'selected-coin' : '';
+    const sc = Number(c.trend_score || 0);
+    const scTxt = sc > 0 ? `+${sc.toFixed(1)}` : sc.toFixed(1);
+    const scCls = sc > 0 ? 'pill-ok' : (sc < 0 ? 'pill-danger' : 'pill-info');
+    const lockTxt = c.locked_by_15pct_buffer
+      ? `🔒 鎖倉中 (偏離 ${c.deviation_pct}% < 15%)`
+      : `✅ 已對齊目標 (偏離 ${c.deviation_pct}%)`;
+    const fundTxt = c.funding_ceiling_hit
+      ? `<span class="val-neg">⚠️ ${c.funding_3d_ann_pct}% (觸及 25% 溢位天花板)</span>`
+      : `<span class="val-pos">${c.funding_3d_ann_pct}% (&lt;25% 安全)</span>`;
 
     return `
-      <div class="trade-item ${focused}" id="trade-card-${t.trade_id}" onclick="focusTradeOnChart(${t.trade_id})">
-        <div class="trade-row-top mono">
-          <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;">
-            <span class="side-pill ${t.side}">#${t.trade_id} ${t.side}</span>
-            ${regBadge}
-            <span style="font-size:10px;color:var(--gold);">${t.sub_strategy || ''}</span>
-          </div>
-          <div class="${isWin ? 'pos' : 'neg'}" style="font-weight:800;">
-            ${fmtPct(t.pnl_pct, 2)} (${fmtMoney(t.pnl_usd, 1)})
-          </div>
+      <div class="b2-coin-card ${selCls}" onclick="selectCoinForKline('${escapeHtml(c.symbol)}', '1d')">
+        <div class="mc-top">
+          <span class="mc-sym mono">${escapeHtml(c.base_asset)} / USDT</span>
+          <span class="score-pill ${scCls}">1D 趨勢分數 ${scTxt}</span>
         </div>
-        <div class="trade-prices mono">
-          進: <b>${fmtPrice(t.entry_price)}</b> (${fmtTzDateTime(t.entry_time)}) →
-          出: <b>${fmtPrice(t.exit_price)}</b> (${fmtTzDateTime(t.exit_time)})
+        <div class="mc-meta">
+          <span>當前載體</span>
+          <strong>${escapeHtml(c.carrier)}</strong>
         </div>
-        <div class="trade-reason">
-          📥 ${t.entry_reason} | 📤 <span style="color:#e2e8f0;">${t.exit_reason}</span>
+        <div class="mc-meta">
+          <span>配置金額 (現貨 / 合約)</span>
+          <strong class="mono">${fmtUsd(c.spot_usd)} / ${fmtUsd(c.swap_usd)}</strong>
+        </div>
+        <div class="mc-meta">
+          <span>15% 偏離緩衝帶</span>
+          <span>${lockTxt}</span>
+        </div>
+        <div class="mc-meta">
+          <span>3 日年化資金費率</span>
+          <strong class="mono">${fundTxt}</strong>
         </div>
       </div>
     `;
   }).join('');
 }
 
-/* ---------- 點擊單筆交易聚焦 K 線並繪製價位線 ---------- */
-function clearPriceLinesOnly() {
-  STATE.priceLines.forEach((pl) => {
-    try { STATE.candleSeries.removePriceLine(pl); } catch (_) {}
+function jumpToCoinKline(symbol, tf) {
+  switchTab('strategy');
+  selectCoinForKline(symbol, tf || '4h');
+}
+
+async function selectCoinForKline(symbol, interval) {
+  state.selectedSymbol = symbol;
+  state.selectedInterval = interval === '1d' ? '1d' : '4h';
+
+  document.getElementById('kline-empty-prompt').classList.add('hidden');
+  document.getElementById('kline-active-wrap').classList.remove('hidden');
+
+  document.querySelectorAll('#kline-tf-group .seg-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.tf === state.selectedInterval);
   });
-  STATE.priceLines = [];
+
+  if (state.overview) {
+    renderTab2Strategy(state.overview.strategy_view);
+  }
+
+  document.getElementById('kline-panel').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  await loadKlineData(state.selectedSymbol, state.selectedInterval);
 }
 
-function clearFocusedTrade() {
-  STATE.focusedTradeId = null;
-  clearPriceLinesOnly();
-  document.getElementById('selected-trade-banner').classList.remove('visible');
-  document.querySelectorAll('.trade-item.focused').forEach((el) => el.classList.remove('focused'));
+async function switchKlineInterval(tf) {
+  if (tf !== '4h' && tf !== '1d') return;
+  state.selectedInterval = tf;
+  document.querySelectorAll('#kline-tf-group .seg-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.tf === tf);
+  });
+  if (state.selectedSymbol) {
+    await loadKlineData(state.selectedSymbol, tf);
+  }
 }
 
-function focusTradeOnChart(tradeId) {
-  const trades = STATE.currentBacktest?.trades || [];
-  const t = trades.find((x) => x.trade_id === tradeId);
-  if (!t || STATE.candles.length === 0) return;
+function ensureTvChart() {
+  const container = document.getElementById('tv-kline-container');
+  if (tvChart) return;
 
-  STATE.focusedTradeId = tradeId;
-  document.querySelectorAll('.trade-item').forEach((el) => el.classList.remove('focused'));
-  const card = document.getElementById(`trade-card-${tradeId}`);
-  if (card) card.classList.add('focused');
+  tvChart = LightweightCharts.createChart(container, {
+    width: container.clientWidth || 800,
+    height: container.clientHeight || 420,
+    layout: {
+      background: { type: 'solid', color: '#080d1a' },
+      textColor: '#94a3b8',
+    },
+    localization: {
+      locale: 'zh-TW',
+      timeFormatter: (ts) => fmtUtc8Full(ts),
+    },
+    grid: {
+      vertLines: { color: 'rgba(148, 163, 184, 0.07)' },
+      horzLines: { color: 'rgba(148, 163, 184, 0.07)' },
+    },
+    rightPriceScale: { borderColor: 'rgba(148, 163, 184, 0.18)' },
+    timeScale: {
+      borderColor: 'rgba(148, 163, 184, 0.18)',
+      timeVisible: true,
+      secondsVisible: false,
+      tickMarkFormatter: (ts) => fmtUtc8Short(ts),
+    },
+  });
 
-  clearPriceLinesOnly();
+  tvCandleSeries = tvChart.addCandlestickSeries({
+    upColor: '#10b981',
+    downColor: '#f43f5e',
+    borderVisible: false,
+    wickUpColor: '#10b981',
+    wickDownColor: '#f43f5e',
+  });
 
-  STATE.priceLines.push(
-    STATE.candleSeries.createPriceLine({
-      price: t.entry_price,
-      color: '#00e5ff',
-      lineWidth: 2,
-      lineStyle: LightweightCharts.LineStyle.Solid,
-      axisLabelVisible: true,
-      title: `進場 #${t.trade_id} (${t.side})`,
-    }),
-    STATE.candleSeries.createPriceLine({
-      price: t.exit_price,
-      color: '#fbbf24',
+  tvEma20Series = tvChart.addLineSeries({
+    color: '#f59e0b',
+    lineWidth: 2,
+    priceLineVisible: false,
+    lastValueVisible: false,
+  });
+
+  tvEma60Series = tvChart.addLineSeries({
+    color: '#38bdf8',
+    lineWidth: 2,
+    priceLineVisible: false,
+    lastValueVisible: false,
+  });
+
+  window.addEventListener('resize', () => {
+    if (tvChart && container.clientWidth > 0) {
+      tvChart.applyOptions({ width: container.clientWidth });
+    }
+  });
+}
+
+async function loadKlineData(symbol, interval) {
+  document.getElementById('kline-sym-title').textContent = symbol;
+  try {
+    const res = await fetch(`/api/klines?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(interval)}&limit=360`, {
+      headers: buildAuthHeaders(),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      showToast(data.error || '載入 K 線失敗', true);
+      return;
+    }
+    state.klinePayload = data;
+    renderKlinePayload(data);
+  } catch (err) {
+    showToast('載入 BingX K 線連線異常', true);
+  }
+}
+
+function renderKlinePayload(data) {
+  ensureTvChart();
+  const candles = data.candles || [];
+  tvCandleSeries.setData(candles);
+
+  if (candles.length) {
+    document.getElementById('kline-live-px').textContent = fmtPrice(candles[candles.length - 1].close);
+  }
+
+  const ov = data.overlay || {};
+  document.getElementById('kline-strat-tag').textContent = ov.strategy_label || `${data.interval.toUpperCase()} 策略透視`;
+
+  // 清除舊止損線並掛載最新 4.5x ATR 吊燈止損線
+  if (tvStopPriceLine) {
+    tvCandleSeries.removePriceLine(tvStopPriceLine);
+    tvStopPriceLine = null;
+  }
+  const stopPx = Number(ov.chandelier_stop || 0);
+  if (stopPx > 0) {
+    document.getElementById('kline-stop-val').textContent = fmtPrice(stopPx);
+    tvStopPriceLine = tvCandleSeries.createPriceLine({
+      price: stopPx,
+      color: '#f43f5e',
       lineWidth: 2,
       lineStyle: LightweightCharts.LineStyle.Dashed,
       axisLabelVisible: true,
-      title: `出場 #${t.trade_id} (${fmtPct(t.pnl_pct, 2)})`,
-    }),
-    STATE.candleSeries.createPriceLine({
-      price: t.stop_loss,
-      color: '#f43f5e',
-      lineWidth: 1,
-      lineStyle: LightweightCharts.LineStyle.Dotted,
-      axisLabelVisible: true,
-      title: '停損線 SL',
-    }),
-    STATE.candleSeries.createPriceLine({
-      price: t.take_profit,
-      color: '#10b981',
-      lineWidth: 1,
-      lineStyle: LightweightCharts.LineStyle.Dotted,
-      axisLabelVisible: true,
-      title: '停利目標 TP',
-    })
-  );
-
-  const barSec = STATE.candles.length > 1 ? (STATE.candles[1].time - STATE.candles[0].time) : 3600;
-  const padSec = Math.max(barSec * 24, (t.exit_time - t.entry_time) * 1.2);
-  STATE.chart.timeScale().setVisibleRange({
-    from: Math.max(STATE.candles[0].time, t.entry_time - padSec),
-    to: Math.min(STATE.candles[STATE.candles.length - 1].time, t.exit_time + padSec),
-  });
-
-  const regTxt = t.regime_at_entry === 'TREND' ? '🔥趨勢盤' : '⚖️盤整盤';
-  const banner = document.getElementById('selected-trade-banner');
-  banner.classList.add('visible');
-  document.getElementById('selected-trade-detail').innerHTML = `
-    🎯 已聚焦 <b>#${t.trade_id} [${regTxt} · ${t.sub_strategy || ''} · ${t.side}]</b> |
-    進場: <b>$${fmtPrice(t.entry_price)}</b> (${fmtTzDateTime(t.entry_time, true)}) →
-    出場: <b>$${fmtPrice(t.exit_price)}</b> (${fmtTzDateTime(t.exit_time, true)}) |
-    淨損益: <b class="${t.pnl_usd >= 0 ? 'pos' : 'neg'}">${fmtMoney(t.pnl_usd)} (${fmtPct(t.pnl_pct)})</b>
-  `;
-}
-
-/* ---------- 工具列互動事件 ---------- */
-document.querySelectorAll('.tf-btn').forEach((btn) => {
-  btn.addEventListener('click', async () => {
-    await switchInterval(btn.dataset.tf);
-  });
-});
-
-function onTimezoneChange(val) {
-  STATE.tzOffsetHours = Number(val);
-  updateGlobalClocks();
-  STATE.chart.applyOptions({
-    localization: {
-      timeFormatter: (timestamp) => `${fmtTzDateTime(timestamp, true)} (${getTzLabel()})`,
-    },
-    timeScale: {
-      tickMarkFormatter: (time) => fmtTzDateTime(time, false),
-    },
-  });
-  renderBacktestMarkersAndList();
-  if (STATE.focusedTradeId !== null) {
-    focusTradeOnChart(STATE.focusedTradeId);
-  }
-  renderEquityAndDrawdownCharts();
-}
-
-async function onOverlayStrategyChange(strategyId) {
-  STATE.overlayStrategy = strategyId;
-  clearFocusedTrade();
-  const res = await fetch(
-    `/api/backtest_overlay?symbol=${STATE.selectedSymbol}&strategy=${strategyId}&interval=${STATE.selectedInterval}&limit=1000`
-  ).then((r) => r.json());
-  if (res.ok && res.backtest) {
-    STATE.currentBacktest = res.backtest;
-    renderBacktestMarkersAndList();
-  }
-}
-
-function toggleMarkers() {
-  STATE.showMarkers = !STATE.showMarkers;
-  document.getElementById('btn-show-markers').classList.toggle('active', STATE.showMarkers);
-  renderBacktestMarkersAndList();
-}
-
-function toggleIndicator(which) {
-  if (which === 'ema') {
-    STATE.showEMA = !STATE.showEMA;
-    document.getElementById('btn-ind-ema').classList.toggle('active', STATE.showEMA);
-  } else if (which === 'bb') {
-    STATE.showBB = !STATE.showBB;
-    document.getElementById('btn-ind-bb').classList.toggle('active', STATE.showBB);
-  } else if (which === 'vwap') {
-    STATE.showVWAP = !STATE.showVWAP;
-    document.getElementById('btn-ind-vwap').classList.toggle('active', STATE.showVWAP);
-  }
-  applyOverlayIndicators();
-}
-
-function resetChartZoom() {
-  if (STATE.candles.length > 150) {
-    const len = STATE.candles.length;
-    STATE.chart.timeScale().setVisibleRange({
-      from: STATE.candles[len - 150].time,
-      to: STATE.candles[len - 1].time,
+      title: '4.5x ATR 吊燈止損',
     });
   } else {
-    STATE.chart.timeScale().fitContent();
+    document.getElementById('kline-stop-val').textContent = '無 (1D 現貨緩衝模式或未持倉)';
   }
+
+  applyKlineVisibility();
+  tvChart.timeScale().fitContent();
 }
 
-/* ---------- 串接幣安即時 WebSocket K線跳動串流 ---------- */
-function connectBinanceKlineWS(symbol, interval) {
-  if (STATE.klineWs) {
-    try { STATE.klineWs.close(); } catch (_) {}
-    STATE.klineWs = null;
+function applyKlineVisibility() {
+  if (!state.klinePayload || !tvCandleSeries) return;
+  const showEma = document.getElementById('toggle-ema').checked;
+  const showMarkers = document.getElementById('toggle-markers').checked;
+  const ind = state.klinePayload.indicators || {};
+  const ov = state.klinePayload.overlay || {};
+  const candles = state.klinePayload.candles || [];
+
+  tvEma20Series.setData(showEma ? (ind.ema20 || []) : []);
+  tvEma60Series.setData(showEma ? (ind.ema60 || []) : []);
+
+  if (!showMarkers || !candles.length) {
+    tvCandleSeries.setMarkers([]);
+    document.getElementById('kline-trades-summary').textContent = '進出場標記已隱藏';
+    return;
   }
 
-  const badge = document.getElementById('ws-status-badge');
-  const streamUrl = `wss://stream.binance.com:9443/ws/${symbol.toLowerCase()}@kline_${interval}`;
+  const markers = [];
+  const candleTimes = candles.map((c) => c.time);
+  const snapTime = (ts) => {
+    let best = candleTimes[0];
+    for (let i = 0; i < candleTimes.length; i++) {
+      if (candleTimes[i] <= ts) best = candleTimes[i];
+      else break;
+    }
+    return best;
+  };
 
-  try {
-    const ws = new WebSocket(streamUrl);
-    STATE.klineWs = ws;
-
-    ws.onopen = () => {
-      badge.textContent = `● WebSocket 即時串流 (${symbol}@${interval})`;
-      badge.style.color = '#34d399';
-    };
-
-    ws.onmessage = (evt) => {
-      if (symbol !== STATE.selectedSymbol || interval !== STATE.selectedInterval) return;
-      const msg = JSON.parse(evt.data);
-      if (!msg.k) return;
-      const k = msg.k;
-      const prevBar = STATE.candles.length ? STATE.candles[STATE.candles.length - 1] : {};
-      const bar = {
-        time: Math.floor(k.t / 1000),
-        open: parseFloat(k.o),
-        high: parseFloat(k.h),
-        low: parseFloat(k.l),
-        close: parseFloat(k.c),
-        volume: parseFloat(k.v),
-        regime: prevBar.regime ?? 1,
-        adx: prevBar.adx,
-        chop: prevBar.chop,
-      };
-
-      STATE.candleSeries.update(bar);
-      STATE.volumeSeries.update({
-        time: bar.time,
-        value: bar.volume,
-        color: bar.close >= bar.open ? 'rgba(16, 185, 129, 0.42)' : 'rgba(244, 63, 94, 0.42)',
+  (ov.trades || []).forEach((t) => {
+    const isLong = t.side === 'LONG';
+    if (t.entry_time) {
+      markers.push({
+        time: snapTime(t.entry_time),
+        position: isLong ? 'belowBar' : 'aboveBar',
+        color: isLong ? '#10b981' : '#f43f5e',
+        shape: isLong ? 'arrowUp' : 'arrowDown',
+        text: `${isLong ? '進多' : '進空'} @ ${fmtPrice(t.entry_price)}`,
       });
+    }
+    if (t.exit_time) {
+      const p = Number(t.pnl_pct || 0);
+      markers.push({
+        time: snapTime(t.exit_time),
+        position: isLong ? 'aboveBar' : 'belowBar',
+        color: p >= 0 ? '#38bdf8' : '#f59e0b',
+        shape: 'circle',
+        text: `平倉 (${p >= 0 ? '+' : ''}${p.toFixed(1)}%)`,
+      });
+    }
+  });
 
-      STATE.candleMap[bar.time] = bar;
-      if (STATE.candles.length > 0 && STATE.candles[STATE.candles.length - 1].time === bar.time) {
-        STATE.candles[STATE.candles.length - 1] = bar;
-      } else if (STATE.candles.length > 0 && bar.time > STATE.candles[STATE.candles.length - 1].time) {
-        STATE.candles.push(bar);
-      }
+  (ov.live_fills || []).forEach((f) => {
+    const isBuy = f.side === 'BUY' || f.side === 'LONG';
+    markers.push({
+      time: snapTime(f.time),
+      position: isBuy ? 'belowBar' : 'aboveBar',
+      color: '#a78bfa',
+      shape: isBuy ? 'arrowUp' : 'arrowDown',
+      text: `實盤${isBuy ? '買' : '賣'} $${Number(f.notional_usd).toFixed(0)}`,
+    });
+  });
 
-      updateHeaderLivePrice(bar.close, null);
-      const cardPriceEl = document.getElementById(`card-price-${symbol}`);
-      if (cardPriceEl) cardPriceEl.textContent = fmtPrice(bar.close);
-    };
+  markers.sort((a, b) => a.time - b.time);
+  tvCandleSeries.setMarkers(markers);
+  document.getElementById('kline-trades-summary').textContent =
+    `策略進出場：${(ov.trades || []).length} 趟 · 帳本成交：${(ov.live_fills || []).length} 筆`;
+}
 
-    ws.onerror = () => {
-      badge.textContent = '● REST 高頻輪詢盯盤模式';
-      badge.style.color = '#fbbf24';
-    };
-  } catch (_) {
-    badge.textContent = '● REST 輪詢盯盤模式';
+// ==================== Tab 3：風控與執行日誌渲染 ====================
+function renderTab3Audit(sys, audit) {
+  if (!audit) return;
+
+  const pauseBtn = document.getElementById('btn-pause-resume');
+  if (sys && sys.is_running) {
+    pauseBtn.textContent = '⏸ 暫停開新倉';
+  } else {
+    pauseBtn.textContent = '▶️ 恢復自動開倉';
   }
-}
 
-/* ---------- 總排行榜與前十大雙盤熱力矩陣 ---------- */
-function renderLeaderboardTable() {
-  const tbody = document.getElementById('leaderboard-tbody');
-  const lb = STATE.report?.leaderboard || [];
-
-  tbody.innerHTML = lb.map((row) => {
-    const m = row.metrics;
-    const bm = row.baseline_metrics || {};
-    const imp = row.improvement;
-    const hiCls = row.id === STATE.kpiScopeId ? 'highlight-row' : '';
-    const medal = row.arena_rank === 1 ? '🥇' : row.arena_rank === 2 ? '🥈' : row.arena_rank === 3 ? '🥉' : `#${row.arena_rank}`;
-    const regPill = row.is_ensemble
-      ? `<span class="v-chip gold-chip" style="padding:1px 7px;font-size:10.5px;">👑 雙盤自動切換</span>`
-      : row.regime_type === 'TREND'
-      ? `<span class="regime-pill TREND">🔥 趨勢盤</span>`
-      : `<span class="regime-pill RANGE">⚖️ 盤整盤</span>`;
-
-    return `
-      <tr class="${hiCls}" onclick="selectKpiScope('${row.id}')">
-        <td>
-          <span style="margin-right:6px;">${medal}</span>
-          <span class="strat-dot" style="background:${row.color};"></span>
-          <b>${row.name}</b>
-        </td>
-        <td>${regPill}</td>
-        <td style="font-weight:700;">${fmtMoney(m.final_equity, 0)}</td>
-        <td class="${(bm.total_return_pct || 0) >= 0 ? 'pos' : 'neg'}">${fmtPct(bm.total_return_pct || 0, 2)}</td>
-        <td class="${m.total_return_pct >= 0 ? 'pos' : 'neg'}" style="font-weight:800;">${fmtPct(m.total_return_pct, 2)}</td>
-        <td class="${imp.return_delta_pct >= 0 ? 'gold' : 'neg'}">${fmtPct(imp.return_delta_pct, 2)}</td>
-        <td class="${m.cagr_pct >= 0 ? 'pos' : 'neg'}">${fmtPct(m.cagr_pct, 1)}</td>
-        <td class="gold" style="font-weight:700;">${m.sharpe_ratio.toFixed(2)}</td>
-        <td>${m.sortino_ratio.toFixed(2)}</td>
-        <td class="neg">-${m.max_drawdown_pct.toFixed(2)}%</td>
-        <td>${m.win_rate_pct.toFixed(1)}%</td>
-        <td class="${m.profit_factor >= 1.5 ? 'pos' : ''}">${m.profit_factor.toFixed(2)}</td>
-        <td>${m.payoff_ratio.toFixed(2)}</td>
-        <td>${m.total_trades}</td>
-        <td style="color:var(--text-secondary);">$${m.total_fees_usd.toFixed(0)}</td>
-      </tr>
-    `;
-  }).join('');
-}
-
-function heatBg(retPct, isChamp) {
-  const v = Number(retPct || 0);
-  let bg = 'rgba(148, 163, 184, 0.08)';
-  if (v >= 20) bg = 'rgba(16, 185, 129, 0.36)';
-  else if (v >= 8) bg = 'rgba(16, 185, 129, 0.24)';
-  else if (v >= 2) bg = 'rgba(16, 185, 129, 0.14)';
-  else if (v < -4) bg = 'rgba(244, 63, 94, 0.28)';
-  else if (v < 0) bg = 'rgba(244, 63, 94, 0.14)';
-  const border = isChamp ? 'border: 1.5px solid #fbbf24;' : '';
-  return `background:${bg};${border}`;
-}
-
-function renderHeatmapTable() {
-  const metas = STATE.report?.strategies_meta || [];
-  const champs = STATE.report?.coin_champions || [];
-  const theadRow = document.getElementById('heatmap-thead-row');
-
-  theadRow.innerHTML = `
-    <th>幣種 / 當前盤勢</th>
-    <th>單幣最適時區</th>
-    <th>雙盤切換報酬</th>
-    ${metas.map((s) => `<th>${s.regime_type === 'TREND' ? '🔥' : '⚖️'} ${s.short_name}</th>`).join('')}
-  `;
-
-  const tbody = document.getElementById('heatmap-tbody');
-  tbody.innerHTML = champs.map((c) => {
-    const cells = metas.map((s) => {
-      const st = c.all_strategies[s.id] || {};
-      const isChamp = c.trend_champion_id === s.id || c.range_champion_id === s.id;
-      const ret = Number(st.total_return_pct || 0);
-      return `
-        <td class="heat-cell ${ret >= 0 ? 'pos' : 'neg'}" style="${heatBg(ret, isChamp)}"
-            onclick="jumpToCoinAndStrategy('${c.symbol}', '${s.id}')">
-          ${isChamp ? '★ ' : ''}${fmtPct(ret, 1)}
-        </td>
-      `;
-    }).join('');
-
-    const regTag = c.current_regime === 'TREND'
-      ? `<span class="regime-pill TREND" style="font-size:10px;">🔥趨勢</span>`
-      : `<span class="regime-pill RANGE" style="font-size:10px;">⚖️盤整</span>`;
-
-    return `
+  // < 10 USDT 最小金額跳單日誌
+  const skips = audit.skipped_orders || [];
+  document.getElementById('skip-count-badge').textContent = `${skips.length} 筆`;
+  const skipTbody = document.getElementById('skipped-tbody');
+  if (!skips.length) {
+    skipTbody.innerHTML = `<tr><td colspan="4" class="empty-row">目前無跳單紀錄（所有單腿金額皆符合 &ge; 10 USDT 規格）</td></tr>`;
+  } else {
+    skipTbody.innerHTML = skips.map((s) => `
       <tr>
-        <td onclick="selectSymbol('${c.symbol}')">
-          <span style="color:var(--text-muted);">#${c.rank}</span>
-          <b style="color:#fff;margin:0 4px;">${c.symbol}</b>
-          ${regTag}
-        </td>
-        <td class="gold" onclick="selectSymbol('${c.symbol}'); switchInterval('${c.optimal_coin_tf}');">
-          👑 ${c.optimal_coin_tf} (${fmtPct(c.optimal_coin_tf_return_pct, 1)})
-        </td>
-        <td class="${c.metrics.total_return_pct >= 0 ? 'pos' : 'neg'}" style="font-weight:800;"
-            onclick="jumpToCoinAndStrategy('${c.symbol}', 'regime_dual_switch')">
-          ${fmtPct(c.metrics.total_return_pct, 2)}
-        </td>
-        ${cells}
-      </tr>
-    `;
-  }).join('');
-}
-
-async function jumpToCoinAndStrategy(symbol, strategyId) {
-  STATE.selectedSymbol = symbol;
-  STATE.overlayStrategy = strategyId;
-  document.getElementById('overlay-strategy-select').value = strategyId;
-  if (window.innerWidth <= 920) {
-    switchMobileTab('chart');
-  }
-  renderTop10Strip();
-  await loadSymbolChartAndBacktest(symbol, STATE.selectedInterval, true);
-  document.getElementById('kline-container').scrollIntoView({ behavior: 'smooth', block: 'center' });
-}
-
-/* ---------- Chart.js 淨值曲線、回撤、盈虧分佈與時區對比圖 ---------- */
-function toggleEquityComparisonMode() {
-  STATE.eqComparePreOpt = !STATE.eqComparePreOpt;
-  document.getElementById('btn-eq-mode').textContent = STATE.eqComparePreOpt
-    ? '切換：返回雙盤與八策略競爭曲線'
-    : '切換：檢視自我優化前後對比';
-  renderEquityAndDrawdownCharts();
-}
-
-function renderEquityAndDrawdownCharts() {
-  const lb = STATE.report?.leaderboard || [];
-  if (!lb.length) return;
-
-  const refSeries = lb[0].equity_series || [];
-  const labels = refSeries.map((pt) => fmtTzDateTime(pt.time, false));
-
-  let eqDatasets = [];
-  if (STATE.eqComparePreOpt) {
-    lb.filter((r) => !r.is_ensemble).slice(0, 4).forEach((row) => {
-      eqDatasets.push({
-        label: `${row.short_name} (優化後)`,
-        data: (row.equity_series || []).map((p) => p.equity),
-        borderColor: row.color,
-        borderWidth: 2.2,
-        pointRadius: 0,
-        tension: 0.2,
-      });
-      eqDatasets.push({
-        label: `${row.short_name} (優化前)`,
-        data: (row.baseline_equity_series || []).map((p) => p.equity),
-        borderColor: row.color,
-        borderDash: [5, 5],
-        borderWidth: 1.2,
-        pointRadius: 0,
-        tension: 0.2,
-      });
-    });
-  } else {
-    lb.slice(0, 7).forEach((row) => {
-      eqDatasets.push({
-        label: `${row.is_ensemble ? '👑 ' : ''}${row.short_name} (${fmtPct(row.metrics.total_return_pct, 1)})`,
-        data: (row.equity_series || []).map((p) => p.equity),
-        borderColor: row.color,
-        borderWidth: row.is_ensemble ? 3.0 : 1.6,
-        pointRadius: 0,
-        tension: 0.2,
-      });
-    });
-    eqDatasets.push({
-      label: '前十大等權買進持有基準',
-      data: refSeries.map((p) => p.benchmark),
-      borderColor: 'rgba(148, 163, 184, 0.5)',
-      borderDash: [4, 4],
-      borderWidth: 1.3,
-      pointRadius: 0,
-      tension: 0.2,
-    });
-  }
-
-  if (STATE.equityChartInst) STATE.equityChartInst.destroy();
-  STATE.equityChartInst = new Chart(document.getElementById('equityChart'), {
-    type: 'line',
-    data: { labels, datasets: eqDatasets },
-    options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      interaction: { mode: 'index', intersect: false },
-      plugins: {
-        legend: { labels: { color: '#cbd5e1', boxWidth: 11, font: { size: 11 } } },
-      },
-      scales: {
-        x: { ticks: { color: '#64748b', maxTicksLimit: 8 }, grid: { color: 'rgba(148,163,184,0.06)' } },
-        y: {
-          ticks: { color: '#94a3b8', callback: (v) => '$' + (v / 1000).toFixed(0) + 'k' },
-          grid: { color: 'rgba(148,163,184,0.08)' },
-        },
-      },
-    },
-  });
-
-  const ddDatasets = lb.slice(0, 6).map((row) => ({
-    label: row.short_name,
-    data: (row.equity_series || []).map((p) => p.drawdown_pct),
-    borderColor: row.color,
-    backgroundColor: row.color + '18',
-    fill: row.is_ensemble,
-    borderWidth: row.is_ensemble ? 2.2 : 1.4,
-    pointRadius: 0,
-    tension: 0.2,
-  }));
-
-  if (STATE.ddChartInst) STATE.ddChartInst.destroy();
-  STATE.ddChartInst = new Chart(document.getElementById('drawdownChart'), {
-    type: 'line',
-    data: { labels, datasets: ddDatasets },
-    options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      interaction: { mode: 'index', intersect: false },
-      plugins: {
-        legend: { labels: { color: '#cbd5e1', boxWidth: 10, font: { size: 11 } } },
-      },
-      scales: {
-        x: { ticks: { color: '#64748b', maxTicksLimit: 7 }, grid: { color: 'rgba(148,163,184,0.06)' } },
-        y: {
-          max: 0.5,
-          ticks: { color: '#94a3b8', callback: (v) => v.toFixed(1) + '%' },
-          grid: { color: 'rgba(148,163,184,0.08)' },
-        },
-      },
-    },
-  });
-}
-
-function renderPnlAndTfCompareCharts() {
-  const dist = STATE.report?.pnl_distribution || [];
-  if (STATE.pnlChartInst) STATE.pnlChartInst.destroy();
-  STATE.pnlChartInst = new Chart(document.getElementById('pnlDistChart'), {
-    type: 'bar',
-    data: {
-      labels: dist.map((d) => d.bucket),
-      datasets: [{
-        label: '交易筆數',
-        data: dist.map((d) => d.count),
-        backgroundColor: dist.map((d) => d.is_positive ? 'rgba(16, 185, 129, 0.72)' : 'rgba(244, 63, 94, 0.72)'),
-        borderRadius: 4,
-      }],
-    },
-    options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      plugins: { legend: { display: false } },
-      scales: {
-        x: { ticks: { color: '#94a3b8', font: { size: 10 } }, grid: { display: false } },
-        y: { ticks: { color: '#94a3b8' }, grid: { color: 'rgba(148,163,184,0.08)' } },
-      },
-    },
-  });
-
-  // 四大時區 (15m / 30m / 1h / 4h) 報酬率與夏普率對比圖
-  const tfOrder = ['15m', '30m', '1h', '4h'];
-  const tfMap = {};
-  (STATE.report?.timeframe_postmortem || []).forEach((r) => { tfMap[r.interval] = r; });
-  const orderedTf = tfOrder.filter((k) => tfMap[k]).map((k) => tfMap[k]);
-
-  if (STATE.tfChartInst) STATE.tfChartInst.destroy();
-  STATE.tfChartInst = new Chart(document.getElementById('tfCompareChart'), {
-    type: 'bar',
-    data: {
-      labels: orderedTf.map((r) => r.rank === 1 ? `👑 ${r.interval}` : r.interval),
-      datasets: [
-        {
-          label: '雙盤總報酬率 (%)',
-          data: orderedTf.map((r) => r.total_return_pct),
-          backgroundColor: orderedTf.map((r) => r.rank === 1 ? 'rgba(251, 191, 36, 0.82)' : 'rgba(0, 229, 255, 0.55)'),
-          borderRadius: 5,
-        },
-        {
-          label: '日換算夏普比率 (Sharpe)',
-          data: orderedTf.map((r) => r.sharpe_ratio),
-          backgroundColor: 'rgba(167, 139, 250, 0.65)',
-          borderRadius: 5,
-        },
-      ],
-    },
-    options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      plugins: {
-        legend: { labels: { color: '#cbd5e1', boxWidth: 11, font: { size: 11 } } },
-      },
-      scales: {
-        x: { ticks: { color: '#e2e8f0', font: { weight: 'bold' } }, grid: { display: false } },
-        y: { ticks: { color: '#94a3b8' }, grid: { color: 'rgba(148,163,184,0.08)' } },
-      },
-    },
-  });
-}
-
-/* ---------- 雙盤自動交易機器人狀態與即時盤勢雷達 ---------- */
-function renderBotSection() {
-  const b = STATE.bot;
-  if (!b) return;
-
-  const toggleBtn = document.getElementById('btn-toggle-bot');
-  toggleBtn.className = b.is_running ? 'btn btn-success' : 'btn btn-danger';
-  document.getElementById('bot-state-text').textContent = b.is_running
-    ? `BingX 雙帳號運行中 (${b.mode || 'DRY_RUN'})`
-    : '雙帳號已暫停 (/pause)';
-
-  document.getElementById('bot-account-summary').innerHTML = `
-    合併總淨值: <b>${fmtMoney(b.total_equity)}</b>
-    (<span class="${b.total_return_pct >= 0 ? 'pos' : 'neg'}">${fmtPct(b.total_return_pct)}</span>) |
-    帳號一(PodA): <b>${fmtMoney(b.account_a_equity ?? 500)}</b> |
-    帳號二(PodB2): <b>${fmtMoney(b.account_b_equity ?? 500)}</b> |
-    未實現: <b class="${b.unrealized_pnl >= 0 ? 'pos' : 'neg'}">${fmtMoney(b.unrealized_pnl)}</b>
-  `;
-  document.getElementById('bot-scan-counter').textContent = `累計自動巡檢: ${b.scan_count} 次`;
-
-  const radarBody = document.getElementById('radar-tbody');
-  radarBody.innerHTML = (b.signal_radar || []).map((r) => {
-    const consCls = r.consensus.includes('多') ? 'pos' : r.consensus.includes('空') ? 'neg' : '';
-    return `
-      <tr onclick="selectSymbol('${r.symbol}')">
-        <td><b>${r.symbol}</b></td>
-        <td><span class="regime-pill ${r.regime}" style="font-size:10px;">${r.regime_label}</span></td>
-        <td style="color:${r.active_color};font-weight:700;">${r.active_strategy_name}</td>
-        <td class="gold">👑 ${r.optimal_tf}</td>
-        <td class="${consCls}" style="font-weight:700;">${r.consensus}</td>
-      </tr>
-    `;
-  }).join('');
-
-  const posBody = document.getElementById('bot-positions-tbody');
-  const openPos = b.open_positions || [];
-  if (openPos.length === 0) {
-    posBody.innerHTML = `
-      <tr>
-        <td colspan="9" style="text-align:center;padding:22px;color:var(--text-secondary);">
-          目前空手等待趨勢盤/盤整盤高勝率訊號觸發中（每 ${b.scan_interval_sec} 秒自動診斷前十大幣種盤勢）
-        </td>
-      </tr>
-    `;
-  } else {
-    posBody.innerHTML = openPos.map((p) => `
-      <tr onclick="selectSymbol('${p.symbol}')">
-        <td>
-          <b>${p.symbol}</b>
-          <span class="side-pill ${p.side}" style="margin-left:4px;">${p.side}</span>
-        </td>
-        <td><b>[${p.regime_mode || '雙盤'}]</b> ${p.strategy_name}</td>
-        <td class="gold">${p.interval || '--'}</td>
-        <td>$${fmtPrice(p.entry_price)}</td>
-        <td>$${fmtPrice(p.mark_price)}</td>
-        <td>$${p.margin_usd.toLocaleString()}</td>
-        <td><span class="neg">${fmtPrice(p.stop_loss)}</span> / <span class="pos">${fmtPrice(p.take_profit)}</span></td>
-        <td class="${p.unrealized_pnl_usd >= 0 ? 'pos' : 'neg'}" style="font-weight:700;">
-          ${fmtMoney(p.unrealized_pnl_usd)} (${fmtPct(p.unrealized_pnl_pct)})
-        </td>
-        <td>
-          <button class="btn btn-danger" style="padding:3px 8px;font-size:11px;"
-                  onclick="event.stopPropagation(); closeBotPosition('${p.symbol}')">平倉</button>
-        </td>
+        <td class="mono">${escapeHtml(s.time_utc8)}</td>
+        <td class="mono">${escapeHtml(s.account_id)}</td>
+        <td class="mono"><strong>${escapeHtml(s.symbol)}</strong></td>
+        <td>${escapeHtml(s.reason)}</td>
       </tr>
     `).join('');
   }
 
-  const logEl = document.getElementById('bot-log-list');
-  logEl.innerHTML = (b.logs || []).map((lg) => `
-    <div class="log-entry ${lg.level}">
-      <span style="color:var(--text-muted);">[${lg.time}]</span>
-      <b style="color:var(--cyan);">[${lg.symbol}]</b>
-      <span>${lg.message}</span>
+  // 8H 實際資金費率入帳統計
+  const fs = audit.funding_summary || {};
+  const totNet = Number(fs.total_net_usd || 0);
+  document.getElementById('funding-net-badge').textContent = `累計 ${fs.settlement_count || 0} 筆`;
+  const ftEl = document.getElementById('fund-total-usd');
+  ftEl.textContent = fmtSignedUsd(totNet, 4);
+  ftEl.className = `mono ${totNet >= 0 ? 'val-pos' : 'val-neg'}`;
+
+  document.getElementById('fund-a-usd').textContent = fmtSignedUsd(fs.account_a_net_usd || 0, 4);
+  document.getElementById('fund-b-usd').textContent = fmtSignedUsd(fs.account_b_net_usd || 0, 4);
+
+  const fRecs = fs.records || [];
+  const fTbody = document.getElementById('funding-tbody');
+  if (!fRecs.length) {
+    fTbody.innerHTML = `<tr><td colspan="5" class="empty-row">尚無 8H 資金費率結算紀錄</td></tr>`;
+  } else {
+    fTbody.innerHTML = fRecs.map((r) => {
+      const amt = Number(r.amount_usd || 0);
+      return `
+        <tr>
+          <td class="mono">${escapeHtml(r.time_utc8)}</td>
+          <td class="mono">${escapeHtml(r.account_id)}</td>
+          <td class="mono"><strong>${escapeHtml(r.symbol)}</strong></td>
+          <td class="mono">${(Number(r.funding_rate || 0) * 100).toFixed(4)}%</td>
+          <td class="mono ${amt >= 0 ? 'val-pos' : 'val-neg'}">${fmtSignedUsd(amt, 4)}</td>
+        </tr>
+      `;
+    }).join('');
+  }
+
+  // 實盤巡檢紀錄
+  const logs = audit.logs || [];
+  document.getElementById('logs-count-badge').textContent = `${logs.length} 則`;
+  const logsBox = document.getElementById('live-logs-box');
+  logsBox.innerHTML = logs.map((l) => `
+    <div class="log-line">
+      <span class="log-ts">[${escapeHtml(l.time)}]</span>
+      <span class="log-lvl lvl-${escapeHtml(l.level)}">${escapeHtml(l.level)}</span>
+      <span><strong>[${escapeHtml(l.symbol)}]</strong> ${escapeHtml(l.message)}</span>
     </div>
   `).join('');
 }
 
-async function toggleBotEngine() {
-  const res = await fetch('/api/bot/toggle', { method: 'POST' }).then((r) => r.json());
-  if (res.ok) {
-    STATE.bot = res.bot;
-    renderBotSection();
-  }
-}
-
-async function forceScanNow() {
-  const res = await fetch('/api/bot/scan', { method: 'POST' }).then((r) => r.json());
-  if (res.ok) {
-    STATE.bot = res.bot;
-    renderBotSection();
-  }
-}
-
-async function closeBotPosition(symbol) {
-  const res = await fetch('/api/bot/close', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ symbol }),
-  }).then((r) => r.json());
-  if (res.ok) {
-    STATE.bot = res.status;
-    renderBotSection();
-  }
-}
-
-async function triggerKillAll() {
-  if (!confirm('確定要執行緊急全平 (/kill_all) 嗎？這將立即清空帳號一與帳號二所有持倉並暫停開新倉！')) {
-    return;
-  }
-  const res = await fetch('/api/bot/kill_all', { method: 'POST' }).then((r) => r.json());
-  if (res.ok) {
-    STATE.bot = res.status;
-    renderBotSection();
-  }
-}
-
-async function triggerReoptimize() {
-  const btn = document.getElementById('btn-reopt');
-  const origTxt = btn.textContent;
-  btn.disabled = true;
-  btn.textContent = '⏳ 正在跨時區覆盤優化...';
+// ==================== 受 PIN 保護之風控與 Telegram 操作 ====================
+async function handleProtectedToggle() {
   try {
-    const res = await fetch('/api/reoptimize', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ interval: 'auto' }),
-    }).then((r) => r.json());
-    if (res.ok) {
-      STATE.report = res.report;
-      STATE.bot = res.bot;
-      STATE.selectedInterval = STATE.report.optimal_interval || '1h';
-      syncTimeframeButtons(STATE.selectedInterval);
-      renderVerdictBanner();
-      renderTop10Strip();
-      renderKpiScopeTabs();
-      renderKpiCards();
-      renderTimeframeAndSessionTables();
-      renderSplitRegimeLeaderboards();
-      renderLeaderboardTable();
-      renderHeatmapTable();
-      renderEquityAndDrawdownCharts();
-      renderPnlAndTfCompareCharts();
-      renderBotSection();
-      await loadSymbolChartAndBacktest(STATE.selectedSymbol, STATE.selectedInterval, true);
-    }
+    const data = await authorizedPost('/api/bot/toggle', {}, '切換暫停 / 恢復開新倉');
+    state.overview = data.overview;
+    renderAll(data.overview);
+    showToast(data.overview.system.is_running ? '🟢 已恢復自動巡檢與開倉' : '⏸ 已暫停雙帳號開新倉');
+  } catch (e) {
+    if (e.message !== 'CANCELLED') showToast(e.message, true);
+  }
+}
+
+async function handleProtectedRebalance() {
+  const btn = document.getElementById('btn-sync-rebalance');
+  btn.disabled = true;
+  try {
+    const data = await authorizedPost('/api/bot/rebalance', {}, '雙帳號手動同步對帳與調倉');
+    state.overview = data.overview;
+    renderAll(data.overview);
+    showToast('🔄 雙帳號同步對帳與調倉完成');
+  } catch (e) {
+    if (e.message !== 'CANCELLED') showToast(e.message, true);
   } finally {
     btn.disabled = false;
-    btn.textContent = origTxt;
   }
 }
 
-/* ---------- PWA 手機分頁導覽、掃碼安裝與 Telegram 即時推播綁定 ---------- */
-let deferredInstallPrompt = null;
+async function handleProtectedKillAll() {
+  if (!confirm('🚨 確定要執行【緊急全平 (/kill_all)】？\n這將立即市價平倉雙帳號所有現貨與永續部位，並切換為暫停開新倉！')) {
+    return;
+  }
+  try {
+    const data = await authorizedPost('/api/bot/kill_all', {}, '緊急一鍵全平 (/kill_all)');
+    state.overview = data.overview;
+    renderAll(data.overview);
+    showToast(`🚨 緊急全平完成（共清空 ${(data.closed || []).length} 筆部位）`);
+  } catch (e) {
+    if (e.message !== 'CANCELLED') showToast(e.message, true);
+  }
+}
+
+async function handleProtectedClosePosition(symbol, accountId, marketType) {
+  if (!confirm(`確定要手動平倉 [${accountId} ${marketType}] ${symbol} 嗎？`)) return;
+  try {
+    const data = await authorizedPost(
+      '/api/bot/close',
+      { symbol, account_id: accountId, market_type: marketType },
+      `手動平倉 ${symbol}`
+    );
+    state.overview = data.overview;
+    renderAll(data.overview);
+    showToast(`✅ 已手動平倉 ${symbol}`);
+  } catch (e) {
+    if (e.message !== 'CANCELLED') showToast(e.message, true);
+  }
+}
+
+// ==================== 設定 Modal：Telegram 與手機安裝 PWA ====================
+function renderTelegramStatus(tg) {
+  if (!tg) return;
+  const pill = document.getElementById('tg-status-pill');
+  if (tg.configured) {
+    pill.className = 'mini-pill pill-ok';
+    pill.textContent = `已綁定 (${tg.chat_id_masked || tg.chat_id || '啟用中'})`;
+  } else {
+    pill.className = 'mini-pill pill-warn';
+    pill.textContent = '尚未綁定';
+  }
+  const chatInput = document.getElementById('tg-chat-id');
+  if (tg.chat_id && !chatInput.value) {
+    chatInput.value = tg.chat_id;
+  }
+}
+
+function showTgMsg(text, isOk) {
+  const el = document.getElementById('tg-feedback-msg');
+  el.textContent = text;
+  el.className = `feedback-msg ${isOk ? 'msg-ok' : 'msg-err'}`;
+  el.classList.remove('hidden');
+}
+
+async function handleTgDetectChatId() {
+  const token = document.getElementById('tg-bot-token').value.trim();
+  try {
+    const res = await authorizedPost('/api/telegram/detect_chat_id', { bot_token: token }, '偵測 Telegram Chat ID');
+    if (res.info && res.info.chat_id) {
+      document.getElementById('tg-chat-id').value = res.info.chat_id;
+    }
+    state.telegram = res.telegram;
+    renderTelegramStatus(res.telegram);
+    showTgMsg(res.message || '已偵測完成', Boolean(res.ok));
+  } catch (e) {
+    if (e.message !== 'CANCELLED') showTgMsg(e.message, false);
+  }
+}
+
+async function handleTgSaveConfig() {
+  const token = document.getElementById('tg-bot-token').value.trim();
+  const chatId = document.getElementById('tg-chat-id').value.trim();
+  try {
+    const res = await authorizedPost(
+      '/api/telegram/config',
+      { bot_token: token || undefined, chat_id: chatId, enabled: true },
+      '儲存 Telegram Token 與 Chat ID'
+    );
+    state.telegram = res.telegram;
+    renderTelegramStatus(res.telegram);
+    document.getElementById('tg-bot-token').value = '';
+    showTgMsg('✅ Telegram 推播與遠端指令設定已儲存！', true);
+  } catch (e) {
+    if (e.message !== 'CANCELLED') showTgMsg(e.message, false);
+  }
+}
+
+async function handleTgTestAlert() {
+  const token = document.getElementById('tg-bot-token').value.trim();
+  const chatId = document.getElementById('tg-chat-id').value.trim();
+  try {
+    const res = await authorizedPost(
+      '/api/telegram/test',
+      { bot_token: token || undefined, chat_id: chatId || undefined },
+      '發送 Telegram 測試通知'
+    );
+    state.telegram = res.telegram;
+    renderTelegramStatus(res.telegram);
+    showTgMsg(res.message || '測試訊息已送出', Boolean(res.ok));
+  } catch (e) {
+    if (e.message !== 'CANCELLED') showTgMsg(e.message, false);
+  }
+}
+
+function updateQrGuide() {
+  const isLocal = window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost';
+  const targetUrl = isLocal && state.lanUrl ? state.lanUrl : window.location.origin;
+  const qrImg = document.getElementById('pwa-qr-img');
+  const urlLbl = document.getElementById('pwa-url-label');
+  qrImg.src = `https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=${encodeURIComponent(targetUrl)}`;
+  urlLbl.textContent = targetUrl;
+}
 
 window.addEventListener('beforeinstallprompt', (e) => {
   e.preventDefault();
-  deferredInstallPrompt = e;
-  const btn = document.getElementById('btn-pwa-install');
-  if (btn) btn.style.display = 'inline-flex';
+  state.deferredPwaPrompt = e;
+  const btn = document.getElementById('btn-install-pwa');
+  if (btn) btn.classList.remove('hidden');
 });
 
-async function installPwaApp() {
-  if (!deferredInstallPrompt) return;
-  deferredInstallPrompt.prompt();
-  await deferredInstallPrompt.userChoice;
-  deferredInstallPrompt = null;
-  document.getElementById('btn-pwa-install').style.display = 'none';
+async function triggerPwaInstall() {
+  if (!state.deferredPwaPrompt) return;
+  state.deferredPwaPrompt.prompt();
+  await state.deferredPwaPrompt.userChoice;
+  state.deferredPwaPrompt = null;
+  document.getElementById('btn-install-pwa').classList.add('hidden');
 }
 
-function switchMobileTab(tabId) {
-  STATE.mobileTab = tabId;
-  document.querySelectorAll('.m-tab').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.tab === tabId);
-  });
-
-  const settingsHub = document.getElementById('settings-hub');
-  if (tabId === 'settings') {
-    settingsHub.style.display = 'grid';
-  } else if (window.innerWidth <= 920) {
-    settingsHub.style.display = 'none';
-  }
-
-  document.querySelectorAll('[data-msec]').forEach((sec) => {
-    sec.classList.toggle('msec-active', sec.dataset.msec === tabId);
-  });
-
-  // 切換回圖表分頁時，確保 Canvas 重新計算寬高
-  setTimeout(() => {
-    if (tabId === 'chart' && STATE.chart) {
-      const container = document.getElementById('kline-container');
-      STATE.chart.applyOptions({
-        width: container.clientWidth,
-        height: container.clientHeight,
-      });
-    } else if (tabId === 'arena') {
-      if (STATE.equityChartInst) STATE.equityChartInst.resize();
-      if (STATE.ddChartInst) STATE.ddChartInst.resize();
-    } else if (tabId === 'postmortem') {
-      if (STATE.pnlChartInst) STATE.pnlChartInst.resize();
-      if (STATE.tfChartInst) STATE.tfChartInst.resize();
-    }
-  }, 40);
-}
-
-function openSettingsPanel() {
-  if (window.innerWidth <= 920) {
-    switchMobileTab('settings');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  } else {
-    const hub = document.getElementById('settings-hub');
-    const isHidden = hub.style.display === 'none';
-    hub.style.display = isHidden ? 'grid' : 'none';
-    if (isHidden) {
-      hub.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
-  }
-}
-
-function closeSettingsDesktop() {
-  if (window.innerWidth <= 920) {
-    switchMobileTab('chart');
-  } else {
-    document.getElementById('settings-hub').style.display = 'none';
-  }
-}
-
-function renderTelegramAndQrHub() {
-  const tg = STATE.telegram || {};
-  const badge = document.getElementById('tg-conn-badge');
-  if (tg.configured && tg.enabled) {
-    badge.textContent = `● 已啟用推播 (已發送 ${tg.sent_count || 0} 則)`;
-    badge.style.background = 'rgba(16, 185, 129, 0.18)';
-    badge.style.color = '#34d399';
-    badge.style.borderColor = 'rgba(16, 185, 129, 0.4)';
-  } else if (tg.configured) {
-    badge.textContent = '⏸ 已暫停推播';
-    badge.style.background = 'rgba(251, 191, 36, 0.16)';
-    badge.style.color = '#fbbf24';
-  } else {
-    badge.textContent = '尚未綁定';
-    badge.style.background = 'rgba(148, 163, 184, 0.18)';
-    badge.style.color = '#cbd5e1';
-  }
-
-  const tokInput = document.getElementById('tg-token-input');
-  const cidInput = document.getElementById('tg-chatid-input');
-  if (tg.masked_token && !tokInput.value) {
-    tokInput.placeholder = `已儲存 Token (${tg.masked_token})，留空即保留原設定`;
-  }
-  if (tg.chat_id && !cidInput.value) {
-    cidInput.value = tg.chat_id;
-  }
-  document.getElementById('tg-enable-chk').checked = tg.enabled !== false;
-  document.getElementById('tg-open-chk').checked = tg.notify_on_open !== false;
-  document.getElementById('tg-close-chk').checked = tg.notify_on_close !== false;
-
-  // 若在 localhost 開啟，優先顯示區網 IP 方便同 Wi-Fi 手機直接掃碼測試；若在雲端網址開啟則顯示雲端 HTTPS 網址
-  const isLocalhost = window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost';
-  const targetUrl = isLocalhost ? (STATE.lanUrl || window.location.origin) : window.location.origin;
-  document.getElementById('current-app-url').textContent = targetUrl;
-  document.getElementById('app-qr-img').src =
-    `https://api.qrserver.com/v1/create-qr-code/?size=160x160&margin=4&data=${encodeURIComponent(targetUrl)}`;
-}
-
-function setTgBannerMsg(text, isOk = true) {
-  const el = document.getElementById('tg-status-msg');
-  el.innerHTML = text;
-  el.style.borderColor = isOk ? 'rgba(16, 185, 129, 0.45)' : 'rgba(244, 63, 94, 0.5)';
-  el.style.color = isOk ? '#a7f3d0' : '#fecdd3';
-}
-
-async function autoDetectTelegramChatId() {
-  const token = document.getElementById('tg-token-input').value.trim();
-  setTgBannerMsg('🔍 正在向 Telegram 查詢最近對話紀錄...', true);
-  const res = await fetch('/api/telegram/detect_chat_id', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ bot_token: token }),
-  }).then((r) => r.json());
-
-  if (res.ok && res.info?.chat_id) {
-    document.getElementById('tg-chatid-input').value = res.info.chat_id;
-    STATE.telegram = res.telegram;
-    renderTelegramAndQrHub();
-    setTgBannerMsg(`✅ ${res.message}`, true);
-  } else {
-    setTgBannerMsg(`⚠️ ${res.message || '自動偵測失敗'}`, false);
-  }
-}
-
-async function saveTelegramConfig() {
-  const payload = {
-    bot_token: document.getElementById('tg-token-input').value.trim() || null,
-    chat_id: document.getElementById('tg-chatid-input').value.trim(),
-    enabled: document.getElementById('tg-enable-chk').checked,
-    notify_on_open: document.getElementById('tg-open-chk').checked,
-    notify_on_close: document.getElementById('tg-close-chk').checked,
-  };
-  const res = await fetch('/api/telegram/config', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  }).then((r) => r.json());
-
-  if (res.ok) {
-    STATE.telegram = res.telegram;
-    document.getElementById('tg-token-input').value = '';
-    renderTelegramAndQrHub();
-    setTgBannerMsg('✅ Telegram 推播設定已儲存！當雙盤策略觸發進場或停利/停損時將自動推播至你的手機。', true);
-  }
-}
-
-async function sendTelegramTest() {
-  const payload = {
-    bot_token: document.getElementById('tg-token-input').value.trim() || null,
-    chat_id: document.getElementById('tg-chatid-input').value.trim() || null,
-  };
-  setTgBannerMsg('📨 正在發送測試通知到你的手機 Telegram...', true);
-  const res = await fetch('/api/telegram/test', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  }).then((r) => r.json());
-
-  if (res.telegram) {
-    STATE.telegram = res.telegram;
-    renderTelegramAndQrHub();
-  }
-  setTgBannerMsg(res.ok ? `🎉 ${res.message} 請查看手機 Telegram！` : `❌ ${res.message}`, res.ok);
-}
-
-async function pollLiveTelemetry() {
-  try {
-    const [tRes, bRes] = await Promise.all([
-      fetch('/api/tickers').then((r) => r.json()),
-      fetch('/api/bot/status').then((r) => r.json()),
-    ]);
-    if (tRes.ok && tRes.tickers) {
-      renderTop10Strip(tRes.tickers);
-    }
-    if (bRes.ok && bRes.bot) {
-      STATE.bot = bRes.bot;
-      if (bRes.telegram) {
-        STATE.telegram = bRes.telegram;
-        renderTelegramAndQrHub();
-      }
-      renderBotSection();
-    }
-  } catch (_) {}
-}
-
-window.addEventListener('DOMContentLoaded', async () => {
+// ==================== 啟動註冊與定時輪詢 ====================
+document.addEventListener('DOMContentLoaded', () => {
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('/sw.js').catch(() => {});
   }
-  updateGlobalClocks();
-  setInterval(updateGlobalClocks, 1000);
-
-  initKlineChart();
-  await loadOverview();
-  setInterval(pollLiveTelemetry, 6000);
+  fetchOverview();
+  setInterval(() => {
+    fetchOverview();
+    if (state.activeTab === 'strategy' && state.selectedSymbol) {
+      loadKlineData(state.selectedSymbol, state.selectedInterval);
+    }
+  }, 15000);
 });
