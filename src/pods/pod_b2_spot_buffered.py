@@ -16,7 +16,7 @@ def compute_1d_trend_score(df_1d: pd.DataFrame) -> Dict[str, float]:
     - 確認熊市空頭 (Close < EMA60 < EMA120 且 30d 報酬為負)：-0.50x
     """
     if len(df_1d) < 30:
-        return {"raw_target_mult": 0.0, "vol_ann": 0.55, "regime": "NEUTRAL"}
+        return {"trend_score": 0.0, "raw_target_mult": 0.0, "vol_ann": 0.55, "regime": "NEUTRAL"}
 
     close = df_1d["close"].astype(float)
     rets = close.pct_change().fillna(0.0)
@@ -34,24 +34,29 @@ def compute_1d_trend_score(df_1d: pd.DataFrame) -> Dict[str, float]:
 
     # 確認熊市結構：空頭排列且月動能顯著為負 -> 配置 -0.50x 做空
     if last_c < ema20 < ema60 and last_c < ema120 and ret_30d < -0.06:
-        return {"raw_target_mult": -0.50, "vol_ann": round(vol_ann, 4), "regime": "BEAR_SHORT"}
+        return {"trend_score": -0.5, "raw_target_mult": -0.50, "vol_ann": round(vol_ann, 4), "regime": "BEAR_SHORT"}
 
     if last_c <= ema60:
-        return {"raw_target_mult": 0.0, "vol_ann": round(vol_ann, 4), "regime": "DEFENSIVE_CASH"}
+        return {"trend_score": 0.0, "raw_target_mult": 0.0, "vol_ann": round(vol_ann, 4), "regime": "DEFENSIVE_CASH"}
 
-    # 多頭結構分級
-    base_mult = 0.65
-    if last_c > ema20 > ema60:
-        base_mult += 0.35
-    if last_c >= hi_50 and ret_30d > 0.08:
-        base_mult += 0.35
+    # 多頭結構分級 (標準離散趨勢檔位: +1.0 / +0.5 / 0.0 / -0.5，強突破溢位可達 +1.35)
+    if last_c > ema20 > ema60 and last_c >= hi_50 and ret_30d > 0.08:
+        discrete_score = 1.0
+        base_mult = 1.25
+    elif last_c > ema20 > ema60:
+        discrete_score = 1.0
+        base_mult = 1.00
+    else:
+        discrete_score = 0.5
+        base_mult = 0.50
 
     # 波動率目標縮放 (目標年化波動率 ~48%)
-    vol_scalar = float(np.clip(0.48 / vol_ann, 0.65, 1.25))
+    vol_scalar = float(np.clip(0.48 / vol_ann, 0.75, 1.20))
     target_mult = float(np.clip(base_mult * vol_scalar, 0.0, 1.50))
 
     regime = "OVERFLOW_BULL" if target_mult > 1.0 else "SPOT_BULL"
     return {
+        "trend_score": discrete_score,
         "raw_target_mult": round(target_mult, 4),
         "vol_ann": round(vol_ann, 4),
         "regime": regime,
@@ -107,12 +112,14 @@ def evaluate_pod_b2_spot_buffered(
         sym_diagnostics[sym] = {
             "symbol": sym,
             "regime": sig["regime"],
+            "trend_score": float(sig.get("trend_score", 0.0)),
             "raw_mult": round(mult, 3),
             "raw_weight": round(slot_target_w, 4),
             "current_weight": round(cur_w, 4),
             "deviation": round(deviation, 4),
             "locked_by_15pct_buffer": locked_by_buffer,
             "funding_3d_ann_pct": round(float(funding_3d_ann_pct.get(sym, 0.0)), 2),
+            "funding_ceiling_hit": float(funding_3d_ann_pct.get(sym, 0.0)) >= max_overflow_funding_pct,
         }
 
     # 投組層級 15% 總偏離鎖倉緩衝檢查
