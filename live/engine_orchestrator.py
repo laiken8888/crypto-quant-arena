@@ -906,7 +906,12 @@ class BingXDualPodOrchestrator:
                 "bingx_symbol": bx_sym,
                 "interval": "4h",
                 "strategy_label": f"Pod A 4H-{p_period}期突破 + 4.5x ATR 吊燈止損",
+                "current_side": st["side_label"],
+                "current_entry_price": st["entry_price"],
+                "donchian_high": st["donchian_high"],
+                "donchian_low": st["donchian_low"],
                 "chandelier_stop": st["chandelier_stop"],
+                "stop_series": st.get("stop_series", []),
                 "trades": st["trades"],
                 "live_fills": live_fills,
             }
