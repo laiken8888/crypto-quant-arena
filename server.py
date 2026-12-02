@@ -12,6 +12,7 @@ import pandas as pd
 from flask import Flask, jsonify, request, send_from_directory
 
 from live.bingx_client import normalize_bingx_symbol, to_compact_symbol
+from live.custom_backtester import CustomCapitalBacktester
 from live.engine_orchestrator import BingXDualPodOrchestrator
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -21,6 +22,10 @@ app = Flask(__name__, static_folder=STATIC_DIR, static_url_path="/static")
 app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0
 
 orchestrator = BingXDualPodOrchestrator(base_dir=BASE_DIR)
+custom_backtester = CustomCapitalBacktester(client=orchestrator.client_a)
+
+_ticks_lock = threading.Lock()
+_ticks_cache: Dict[str, Any] = {"ts": 0.0, "ticks": {}}
 
 _reopt_lock = threading.Lock()
 _boot_lock = threading.Lock()
@@ -272,6 +277,67 @@ def api_klines() -> Any:
             },
             "overlay": bt,
         })
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@app.route("/api/live_ticks")
+def api_live_ticks() -> Any:
+    """提供主畫面常駐即時 K 線預覽與策略卡片之秒級即時報價串流（2.5 秒快取防超頻）"""
+    read_err = _check_optional_read_lock()
+    if read_err is not None:
+        return read_err
+
+    now = time.time()
+    with _ticks_lock:
+        if (now - float(_ticks_cache["ts"])) < 2.5 and _ticks_cache["ticks"]:
+            return jsonify({"ok": True, "ts": int(_ticks_cache["ts"]), "ticks": _ticks_cache["ticks"]})
+
+    try:
+        raw = orchestrator.client_a.fetch_swap_tickers()
+        tmap: Dict[str, Dict[str, float]] = {}
+        pmap: Dict[str, float] = {}
+        for item in raw:
+            sym = item.get("symbol")
+            if not sym or not item.get("lastPrice"):
+                continue
+            lp = float(item["lastPrice"])
+            pmap[sym] = lp
+            tmap[sym] = {
+                "last_price": lp,
+                "change_24h_pct": round(float(item.get("priceChangePercent") or 0.0), 2),
+                "high_24h": float(item.get("highPrice") or lp),
+                "low_24h": float(item.get("lowPrice") or lp),
+            }
+        if pmap:
+            orchestrator.live_price_map = pmap
+            orchestrator.bingx_connected = True
+        with _ticks_lock:
+            _ticks_cache["ts"] = now
+            _ticks_cache["ticks"] = tmap
+        return jsonify({"ok": True, "ts": int(now), "ticks": tmap})
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc), "ticks": _ticks_cache.get("ticks", {})}), 200
+
+
+@app.route("/api/backtest/run", methods=["POST"])
+def api_backtest_run() -> Any:
+    """獨立回測沙盒 API：允許使用者輸入任意初始資金大小與天數一鍵回測，與目前模擬金實操完全隔離"""
+    read_err = _check_optional_read_lock()
+    if read_err is not None:
+        return read_err
+
+    payload: Dict[str, Any] = request.get_json(silent=True) or {}
+    try:
+        res = custom_backtester.run_backtest(
+            initial_capital_usdt=float(payload.get("initial_capital_usdt", 1000.0)),
+            lookback_days=int(payload.get("lookback_days", 90)),
+            allocation_mode=str(payload.get("allocation_mode", "AUTO_META")),
+            pod_a_pct=float(payload.get("pod_a_pct", 50.0)),
+            fee_bps=float(payload.get("fee_bps", 5.0)),
+            slippage_bps=float(payload.get("slippage_bps", 3.0)),
+        )
+        return jsonify({"ok": True, "backtest": res})
     except Exception as exc:
         return jsonify({"ok": False, "error": str(exc)}), 500
 
