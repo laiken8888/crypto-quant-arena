@@ -9,6 +9,7 @@ import time
 from typing import Any, Callable, Dict, Optional, Tuple
 
 import pandas as pd
+import requests
 from flask import Flask, jsonify, request, send_from_directory
 
 from live.bingx_client import normalize_bingx_symbol, to_compact_symbol
@@ -28,7 +29,12 @@ _warming_up = False
 _ticks_lock = threading.Lock()
 _ticks_cache: Dict[str, Any] = {"ts": 0.0, "ticks": {}}
 
-ALLOWED_KLINE_INTERVALS = {"4h", "1d"}
+ALLOWED_KLINE_INTERVALS = {
+    "1s", "1m", "3m", "5m", "15m", "30m",
+    "1h", "2h", "4h", "6h", "8h", "12h",
+    "1d", "3d", "1w",
+}
+_bn_symbols_cache: Dict[str, Any] = {"ts": 0.0, "symbols": []}
 
 
 def get_lan_ip() -> str:
@@ -172,6 +178,59 @@ def api_overview() -> Any:
     })
 
 
+def _fetch_binance_klines_df(compact_sym: str, interval: str, limit: int) -> pd.DataFrame:
+    """從 Binance 拉取 K 線：1s 使用 Spot API (/api/v3/klines)，1m~1w 使用 Futures API (/fapi/v1/klines)"""
+    if interval == "1s":
+        url = "https://api.binance.com/api/v3/klines"
+    else:
+        url = "https://fapi.binance.com/fapi/v1/klines"
+    resp = requests.get(url, params={"symbol": compact_sym, "interval": interval, "limit": limit}, timeout=8)
+    if resp.status_code != 200:
+        return pd.DataFrame()
+    raw = resp.json()
+    if not isinstance(raw, list) or not raw:
+        return pd.DataFrame()
+    rows = [
+        {
+            "open_time": int(k[0]),
+            "time_sec": int(k[0]) // 1000,
+            "open": float(k[1]),
+            "high": float(k[2]),
+            "low": float(k[3]),
+            "close": float(k[4]),
+            "volume": float(k[5]),
+        }
+        for k in raw
+    ]
+    df = pd.DataFrame(rows)
+    df.drop_duplicates(subset=["time_sec"], keep="last", inplace=True)
+    df.sort_values("time_sec", inplace=True)
+    df.reset_index(drop=True, inplace=True)
+    return df
+
+
+@app.route("/api/binance/symbols")
+def api_binance_symbols() -> Any:
+    """回傳幣安所有 USDT 永續合約幣種清單，供首頁與回測室搜尋框即時搜尋"""
+    now = time.time()
+    if (now - float(_bn_symbols_cache["ts"])) < 600.0 and _bn_symbols_cache["symbols"]:
+        return jsonify({"ok": True, "symbols": _bn_symbols_cache["symbols"]})
+    try:
+        r = requests.get("https://fapi.binance.com/fapi/v1/exchangeInfo", timeout=8)
+        syms = []
+        if r.status_code == 200:
+            for s in r.json().get("symbols", []):
+                if s.get("quoteAsset") == "USDT" and s.get("status") == "TRADING":
+                    syms.append(s["symbol"])
+        syms.sort()
+        if syms:
+            _bn_symbols_cache["ts"] = now
+            _bn_symbols_cache["symbols"] = syms
+        return jsonify({"ok": True, "symbols": syms})
+    except Exception:
+        return jsonify({"ok": True, "symbols": _bn_symbols_cache.get("symbols") or ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"]})
+
+
 @app.route("/api/klines")
 def api_klines() -> Any:
     read_err = _check_optional_read_lock()
@@ -181,14 +240,19 @@ def api_klines() -> Any:
     symbol = request.args.get("symbol", "BTC-USDT").upper()
     interval = request.args.get("interval", "4h").lower()
     if interval not in ALLOWED_KLINE_INTERVALS:
-        return jsonify({"ok": False, "error": "本戰情室僅支援 4h 與 1d 策略週期"}), 400
+        return jsonify({"ok": False, "error": f"不支援的週期: {interval}"}), 400
 
-    limit = max(100, min(int(request.args.get("limit", 360)), 800))
+    limit = max(100, min(int(request.args.get("limit", 360)), 1000))
     try:
         bx_sym = normalize_bingx_symbol(symbol)
-        df = orchestrator.client.fetch_swap_klines_df(bx_sym, interval=interval, limit=limit)
+        compact_sym = to_compact_symbol(bx_sym)
+        df = _fetch_binance_klines_df(compact_sym, interval=interval, limit=limit)
+        source = "BINANCE"
+        if df.empty and interval != "1s":
+            df = orchestrator.client.fetch_swap_klines_df(bx_sym, interval=interval, limit=limit)
+            source = "BINGX"
         if df.empty:
-            return jsonify({"ok": False, "error": f"BingX 無 {bx_sym} K 線資料"}), 404
+            return jsonify({"ok": False, "error": f"查無 {compact_sym} ({interval}) K 線資料"}), 404
 
         close_s = df["close"].astype(float)
         ema20 = close_s.ewm(span=20, adjust=False).mean()
@@ -206,12 +270,13 @@ def api_klines() -> Any:
 
         return jsonify({
             "ok": True,
-            "symbol": to_compact_symbol(bx_sym),
+            "source": source,
+            "symbol": compact_sym,
             "bingx_symbol": bx_sym,
             "interval": interval,
             "candles": candles,
             "indicators": {"ema20": ema20_list, "ema60": ema60_list},
-            "overlay": orchestrator.get_symbol_kline_overlay(bx_sym, interval),
+            "overlay": orchestrator.get_symbol_kline_overlay(bx_sym, interval, df_override=df),
         })
     except Exception as exc:
         return jsonify({"ok": False, "error": str(exc)}), 500
