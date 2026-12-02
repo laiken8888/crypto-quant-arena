@@ -69,6 +69,40 @@ class TestAdminPinSecurityAndCleanApi(unittest.TestCase):
             resp = self.client.get(f"/api/klines?symbol=BTC-USDT&interval={bad_tf}")
             self.assertEqual(resp.status_code, 400)
 
+    def test_isolated_custom_capital_backtest_and_live_ticks(self) -> None:
+        """驗證獨立自訂資金回測 API 支援不同本金規模 (1,000U 3v3 vs 10,000U 5v5) 且不污染實操持倉"""
+        pos_before = server.orchestrator.db.get_positions()
+
+        # 1,000U 微資金回測 -> 觸發 3v3
+        r_1k = self.client.post(
+            "/api/backtest/run",
+            json={"initial_capital_usdt": 1000.0, "lookback_days": 45, "allocation_mode": "AUTO_META"},
+        )
+        self.assertEqual(r_1k.status_code, 200)
+        bt_1k = r_1k.get_json()["backtest"]
+        self.assertEqual(bt_1k["summary"]["initial_capital_usdt"], 1000.0)
+        self.assertIn("3v3", bt_1k["params"]["basket_mode_label"])
+        self.assertGreater(len(bt_1k["equity_curve"]), 20)
+
+        # 10,000U 資金回測 (快取秒回) -> 觸發完整 5v5
+        r_10k = self.client.post(
+            "/api/backtest/run",
+            json={"initial_capital_usdt": 10000.0, "lookback_days": 45, "allocation_mode": "AUTO_META"},
+        )
+        self.assertEqual(r_10k.status_code, 200)
+        bt_10k = r_10k.get_json()["backtest"]
+        self.assertEqual(bt_10k["summary"]["initial_capital_usdt"], 10000.0)
+        self.assertIn("5v5", bt_10k["params"]["basket_mode_label"])
+
+        # 實操 SQLite 持倉完全不受回測影響
+        pos_after = server.orchestrator.db.get_positions()
+        self.assertEqual(pos_before, pos_after)
+
+        # 即時跳價串流端點
+        r_ticks = self.client.get("/api/live_ticks")
+        self.assertEqual(r_ticks.status_code, 200)
+        self.assertIn("ticks", r_ticks.get_json())
+
 
 if __name__ == "__main__":
     unittest.main()
