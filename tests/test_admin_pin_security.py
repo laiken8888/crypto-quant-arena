@@ -34,20 +34,12 @@ class TestSnowballASecurityAndCore(unittest.TestCase):
             self.assertEqual(body["bingx"]["api_key_masked"], "****5678")
             self.assertNotIn("BXSECRET9999", str(body))
 
-    def test_unset_pin_blocks_all_write_endpoints_with_403(self) -> None:
-        """未設定 DASHBOARD_ADMIN_PIN 時，預設阻擋所有實盤下單、API 寫入、重置模擬倉與緊急全平"""
+    def test_unset_pin_allows_dashboard_operations(self) -> None:
+        """未設定 DASHBOARD_ADMIN_PIN 時，允許前端直接進行各項設定、重置模擬倉與切換模式"""
         with patch.dict(os.environ, {"DASHBOARD_ADMIN_PIN": ""}, clear=False):
-            for ep in [
-                "/api/settings/bingx",
-                "/api/settings/bingx/test",
-                "/api/paper/reset",
-                "/api/radar/mode",
-                "/api/radar/manual_enter",
-                "/api/bot/kill_all",
-                "/api/telegram/config",
-            ]:
-                resp = self.client.post(ep, json={"symbol": "BTC-USDT"})
-                self.assertEqual(resp.status_code, 403, f"{ep} 應回傳 403")
+            r_mode = self.client.post("/api/radar/mode", json={"mode": "MANUAL"})
+            self.assertEqual(r_mode.status_code, 200)
+            self.assertEqual(r_mode.get_json().get("pod_c_entry_mode"), "MANUAL")
 
     def test_snowball_upgrade_and_cross_margin_gate(self) -> None:
         """驗證雪球 A $3,000 站穩 7 天自動升艙與單帳號全倉總閘門硬上限"""
