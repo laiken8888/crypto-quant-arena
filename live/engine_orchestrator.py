@@ -536,13 +536,13 @@ class SnowballAOrchestrator:
             "equity_curve": curve,
         }
 
-    def get_symbol_kline_overlay(self, symbol: str, interval: str = "4h") -> Dict[str, Any]:
-        tf = "1d" if interval.lower() == "1d" else "4h"
+    def get_symbol_kline_overlay(self, symbol: str, interval: str = "4h", df_override: Optional[pd.DataFrame] = None) -> Dict[str, Any]:
+        tf = interval.lower()
         bx_sym = normalize_bingx_symbol(symbol)
-        df = self.client.fetch_swap_klines_df(bx_sym, interval=tf, limit=360)
+        df = df_override if df_override is not None else self.client.fetch_swap_klines_df(bx_sym, interval=tf, limit=360)
         if df.empty:
             return {"symbol": to_compact_symbol(bx_sym), "bingx_symbol": bx_sym, "interval": tf, "trades": [], "chandelier_stop": 0.0}
-        p_len = 120 if len(df) >= 135 else max(30, len(df) // 2)
+        p_len = 120 if len(df) >= 135 else max(20, len(df) // 3)
         st = compute_trend_breakout_state(df, bx_sym, breakout_period=p_len, atr_period=14, chandelier_mult=4.5)
         return {
             "symbol": to_compact_symbol(bx_sym),
