@@ -112,14 +112,31 @@
 
         <div class="kline-toolbar">
           <div class="kline-title-box">
+            <div class="search-coin-wrap">
+              <input type="text" id="home-coin-search" list="bn-symbols-datalist" class="text-input mono search-coin-input" placeholder="🔍 搜尋幣安幣種 (如 PEPE, WIF, BTC)..." onkeydown="if(event.key==='Enter') searchHomeCoin()" onchange="searchHomeCoin()" />
+              <datalist id="bn-symbols-datalist"></datalist>
+            </div>
             <span id="kline-sym-title" class="kline-sym mono">BTC-USDT</span>
             <span id="kline-live-px" class="kline-px mono">$0.00</span>
             <span id="kline-strat-tag" class="mini-pill pill-info">雪球 A 策略</span>
           </div>
           <div class="kline-controls">
-            <div class="seg-group" id="kline-tf-group">
+            <div class="seg-group tf-scroll-group" id="kline-tf-group">
+              <button class="seg-btn" data-tf="1s" onclick="switchKlineInterval('1s')">1s</button>
+              <button class="seg-btn" data-tf="1m" onclick="switchKlineInterval('1m')">1m</button>
+              <button class="seg-btn" data-tf="3m" onclick="switchKlineInterval('3m')">3m</button>
+              <button class="seg-btn" data-tf="5m" onclick="switchKlineInterval('5m')">5m</button>
+              <button class="seg-btn" data-tf="15m" onclick="switchKlineInterval('15m')">15m</button>
+              <button class="seg-btn" data-tf="30m" onclick="switchKlineInterval('30m')">30m</button>
+              <button class="seg-btn" data-tf="1h" onclick="switchKlineInterval('1h')">1h</button>
+              <button class="seg-btn" data-tf="2h" onclick="switchKlineInterval('2h')">2h</button>
               <button class="seg-btn active" data-tf="4h" onclick="switchKlineInterval('4h')">4H</button>
+              <button class="seg-btn" data-tf="6h" onclick="switchKlineInterval('6h')">6h</button>
+              <button class="seg-btn" data-tf="8h" onclick="switchKlineInterval('8h')">8h</button>
+              <button class="seg-btn" data-tf="12h" onclick="switchKlineInterval('12h')">12h</button>
               <button class="seg-btn" data-tf="1d" onclick="switchKlineInterval('1d')">1D</button>
+              <button class="seg-btn" data-tf="3d" onclick="switchKlineInterval('3d')">3D</button>
+              <button class="seg-btn" data-tf="1w" onclick="switchKlineInterval('1w')">1W</button>
             </div>
             <button id="btn-toggle-markers" class="btn-toggle-markers active" onclick="toggleStrategyMarkers()">
               🎯 顯示當前策略進出場：開
@@ -194,15 +211,29 @@
 
         <div class="sub-block">
           <div class="sub-block-title">
-            <span>🔍 回測 K 線進出場復盤（顯示該幣種回測期間進場、保本、逃頂與止損出場點）</span>
-            <select id="bt-kline-sym" class="text-input mono" onchange="loadBtReviewKline()">
-              <option value="BTC-USDT">BTC-USDT</option>
-              <option value="ETH-USDT">ETH-USDT</option>
-              <option value="SOL-USDT">SOL-USDT</option>
-              <option value="BNB-USDT">BNB-USDT</option>
-            </select>
+            <span>🔍 回測 K 線進出場復盤（支援幣安所有幣種搜尋與 1s～1W 全時區策略進出場檢視）</span>
+            <div class="bt-kline-controls">
+              <input type="text" id="bt-kline-sym" list="bn-symbols-datalist" class="text-input mono" value="BTCUSDT" placeholder="搜尋幣安幣種..." onkeydown="if(event.key==='Enter') loadBtReviewKline()" onchange="loadBtReviewKline()" style="width:150px;" />
+              <select id="bt-kline-tf" class="text-input mono" onchange="loadBtReviewKline()">
+                <option value="1s">1s (秒K)</option>
+                <option value="1m">1m</option>
+                <option value="3m">3m</option>
+                <option value="5m">5m</option>
+                <option value="15m">15m</option>
+                <option value="30m">30m</option>
+                <option value="1h">1h</option>
+                <option value="2h">2h</option>
+                <option value="4h" selected>4H</option>
+                <option value="6h">6h</option>
+                <option value="8h">8h</option>
+                <option value="12h">12h</option>
+                <option value="1d">1D</option>
+                <option value="3d">3D</option>
+                <option value="1w">1W (週K)</option>
+              </select>
+            </div>
           </div>
-          <div id="bt-tv-kline-container" class="tv-kline-box" style="height:340px;"></div>
+          <div id="bt-tv-kline-container" class="tv-kline-box" style="height:360px;"></div>
         </div>
       </section>
 

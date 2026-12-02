@@ -297,6 +297,27 @@ function renderLivePositions(list) {
 }
 
 // ==================== 即時 K 線預覽與進出場開關 ====================
+async function fetchBinanceSymbols() {
+  try {
+    const res = await fetch('/api/binance/symbols');
+    const data = await res.json();
+    if (!data.ok || !data.symbols) return;
+    const dl = document.getElementById('bn-symbols-datalist');
+    if (dl) {
+      dl.innerHTML = data.symbols.map((s) => `<option value="${escapeHtml(s)}"></option>`).join('');
+    }
+  } catch (_) {}
+}
+
+function searchHomeCoin() {
+  const inp = document.getElementById('home-coin-search');
+  let val = (inp.value || '').trim().toUpperCase();
+  if (!val) return;
+  if (!val.endsWith('USDT')) val += 'USDT';
+  const bx = val.includes('-') ? val : val.replace(/USDT$/, '-USDT');
+  selectHomeSymbol(bx);
+}
+
 function renderHomeCoinQuickbar() {
   const coins = ['BTC-USDT', 'ETH-USDT', 'SOL-USDT', 'BNB-USDT'];
   const bar = document.getElementById('home-coin-quickbar');
@@ -454,19 +475,22 @@ async function loadSnowball5yBacktest() {
 }
 
 async function loadBtReviewKline() {
-  const sym = document.getElementById('bt-kline-sym').value;
+  let sym = (document.getElementById('bt-kline-sym').value || 'BTCUSDT').trim().toUpperCase();
+  if (!sym.endsWith('USDT')) sym += 'USDT';
+  const tf = document.getElementById('bt-kline-tf')?.value || '4h';
   const c = document.getElementById('bt-tv-kline-container');
   if (!btTvChart && c) {
     btTvChart = LightweightCharts.createChart(c, {
-      width: c.clientWidth || 860, height: 340,
+      width: c.clientWidth || 860, height: 360,
       layout: { background: { type: 'solid', color: '#080d1a' }, textColor: '#94a3b8' },
-      timeScale: { timeVisible: true, tickMarkFormatter: (ts) => fmtUtc8Short(ts) },
+      localization: { locale: 'zh-TW', timeFormatter: (ts) => fmtUtc8Full(ts) },
+      timeScale: { timeVisible: true, secondsVisible: tf === '1s', tickMarkFormatter: (ts) => fmtUtc8Short(ts) },
     });
     btCandleSeries = btTvChart.addCandlestickSeries({ upColor: '#10b981', downColor: '#f43f5e', borderVisible: false, wickUpColor: '#10b981', wickDownColor: '#f43f5e' });
     btEma20Series = btTvChart.addLineSeries({ color: '#f59e0b', lineWidth: 2, priceLineVisible: false, lastValueVisible: false });
     btEma60Series = btTvChart.addLineSeries({ color: '#38bdf8', lineWidth: 2, priceLineVisible: false, lastValueVisible: false });
   }
-  const res = await fetch(`/api/klines?symbol=${encodeURIComponent(sym)}&interval=4h&limit=360`);
+  const res = await fetch(`/api/klines?symbol=${encodeURIComponent(sym)}&interval=${encodeURIComponent(tf)}&limit=360`);
   const data = await res.json();
   if (!data.ok) return;
   btCandleSeries.setData(data.candles || []);
@@ -707,6 +731,7 @@ async function handleTgTestAlert() {
 
 document.addEventListener('DOMContentLoaded', () => {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+  fetchBinanceSymbols();
   fetchOverview();
   loadHomeKline(state.selectedSymbol, state.selectedInterval);
   pollLiveTicks();
