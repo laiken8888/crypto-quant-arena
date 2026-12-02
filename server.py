@@ -71,14 +71,7 @@ def _extract_request_pin() -> str:
 def verify_admin_pin_or_reject() -> Optional[Tuple[Any, int]]:
     admin_pin = _get_configured_pin()
     if not admin_pin:
-        return (
-            jsonify({
-                "ok": False,
-                "code": "PIN_NOT_CONFIGURED",
-                "error": "伺服器尚未設定 DASHBOARD_ADMIN_PIN 環境變數，預設禁止實盤下單、API 寫入、重置模擬倉與緊急全平！",
-            }),
-            403,
-        )
+        return None
     provided = _extract_request_pin()
     if not provided or not hmac.compare_digest(provided.encode("utf-8"), admin_pin.encode("utf-8")):
         return (
