@@ -159,6 +159,102 @@ body {
   background: rgba(56, 189, 248, 0.12);
 }
 
+.btn-kill-top {
+  background: rgba(244, 63, 94, 0.16);
+  color: #fda4af;
+  border: 1px solid rgba(244, 63, 94, 0.45);
+  padding: 7px 12px;
+  border-radius: 9px;
+  font-size: 0.82rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+.btn-kill-top:hover { background: rgba(244, 63, 94, 0.34); color: #fff; }
+
+.desktop-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tab-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text-sub);
+  padding: 7px 14px;
+  border-radius: 9px;
+  font-size: 0.84rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.tab-btn.active {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: rgba(56, 189, 248, 0.45);
+  color: #fff;
+}
+
+.tab-panel { display: none; flex-direction: column; gap: 16px; }
+.tab-panel.active { display: flex; }
+
+.kpi-sub-link { font-size: 0.76rem; color: var(--accent); cursor: pointer; text-decoration: underline; }
+.bt-kpi-grid-5 { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
+.paper-reset-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.guide-box { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px; border: 1px dashed var(--border); border-radius: 10px; flex-wrap: wrap; }
+
+.btn-toggle-markers {
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  color: var(--text-sub);
+  padding: 6px 12px;
+  border-radius: 8px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.btn-toggle-markers.active {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(16, 185, 129, 0.45);
+  color: #6ee7b7;
+}
+
+.radar-control-bar {
+  display: grid;
+  grid-template-columns: 1fr 1.2fr;
+  gap: 14px;
+  align-items: center;
+}
+.traffic-card, .mode-switch-box {
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.traffic-val { font-size: 1.05rem; font-weight: 800; }
+
+.modal-tabs-bar {
+  display: flex;
+  gap: 6px;
+  padding: 10px 20px 0;
+  border-bottom: 1px solid var(--border);
+}
+.mtab-btn {
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: var(--text-sub);
+  padding: 8px 12px;
+  font-size: 0.83rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.mtab-btn.active { color: var(--accent); border-bottom-color: var(--accent); }
+.mtab-panel { display: none; flex-direction: column; gap: 12px; }
+.mtab-panel.active { display: flex; }
+.tg-switches-row { display: flex; gap: 10px; flex-wrap: wrap; }
+
 /* 雙工作區大型切換器：把實操跟回測明確分開 */
 .workspace-switcher {
   max-width: 1420px;

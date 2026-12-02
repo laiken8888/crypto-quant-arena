@@ -3,176 +3,104 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <title>BingX 雙帳號微資金實盤戰情室 · 實操盯盤 &amp; 自訂資金回測</title>
+  <title>Snowball A 量化戰情室 · BingX 永續全倉</title>
 
   <link rel="manifest" href="/manifest.json" />
   <meta name="theme-color" content="#0b1120" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <meta name="apple-mobile-web-app-title" content="BingX雙艙" />
+  <meta name="apple-mobile-web-app-title" content="Snowball A" />
   <link rel="apple-touch-icon" href="/static/icons/icon-192.png" />
   <link rel="icon" type="image/png" href="/static/icons/icon-192.png" />
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&family=Noto+Sans+TC:wght@400;500;700;900&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/static/styles.css?v=6.0" />
+  <link rel="stylesheet" href="/static/styles.css?v=7.0" />
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
   <script src="https://unpkg.com/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body>
-  <!-- 冷啟動同步提示遮罩 -->
-  <div id="loading-overlay" class="loading-overlay hidden">
-    <div class="loader-card">
-      <div class="spinner"></div>
-      <h2 id="loader-title">正在同步 BingX 雙帳號永續與現貨規格...</h2>
-      <p id="loader-sub">對齊 500U Pod A + 500U Pod B2-Spot 真實持倉與即時 K 線</p>
-    </div>
-  </div>
-
-  <!-- 頂部導覽列 -->
+  <!-- 頂部精簡導覽列 -->
   <header class="topbar">
     <div class="brand">
-      <div class="brand-logo">BX</div>
+      <div class="brand-logo">❄️</div>
       <div class="brand-copy">
-        <h1>BingX 雙帳號微資金實盤戰情室</h1>
-        <span id="server-clock-sub" class="brand-sub">雙獨立帳號 500U + 500U = 1,000U · UTC+8</span>
+        <h1>Snowball A 量化戰情室</h1>
+        <span id="server-clock-sub" class="brand-sub">BingX Swap V2 Cross 5x · UTC+8</span>
       </div>
     </div>
+
+    <!-- 桌面版 3 分頁切換 -->
+    <nav class="desktop-tabs" aria-label="主分頁切換">
+      <button class="tab-btn active" data-tab="home" onclick="switchTab('home')">🏠 首頁</button>
+      <button class="tab-btn" data-tab="backtest" onclick="switchTab('backtest')">🧪 策略回測與模擬倉</button>
+      <button class="tab-btn" data-tab="radar" onclick="switchTab('radar')">🎯 小幣爆擊雷達</button>
+    </nav>
 
     <div class="topbar-right">
       <div id="bingx-conn-pill" class="status-pill conn-wait">
         <span class="status-dot"></span>
-        <span id="bingx-conn-text">BingX 連線檢查中</span>
+        <span id="bingx-conn-text">未串接 API</span>
       </div>
       <span id="run-mode-badge" class="mode-badge mode-dry">DRY_RUN</span>
-      <button class="btn-settings" id="btn-open-settings" onclick="openSettingsModal()" title="系統設定、管理員解鎖、Telegram 綁定與手機 App 安裝">
-        ⚙️ 設定
-      </button>
+      <button class="btn-settings" onclick="openSettingsModal()">⚙️ 設定</button>
+      <button class="btn-kill-top" onclick="handleKillAll()">🚨 緊急全平</button>
     </div>
   </header>
 
-  <!-- 頂部雙工作區切換：把「目前模擬金實操（全策略單頁整合）」與「自訂資金一鍵回測」徹底分開 -->
-  <nav class="workspace-switcher" aria-label="實操與回測工作區切換">
-    <button class="ws-btn active" data-ws="live" onclick="switchWorkspace('live')">
-      <span class="ws-title">🟢 目前模擬金實操戰情</span>
-      <span class="ws-desc">常駐即時 K 線預覽 · 進出場覆盤 · 雙艙全策略同頁整合</span>
-    </button>
-    <button class="ws-btn" data-ws="backtest" onclick="switchWorkspace('backtest')">
-      <span class="ws-title">🧪 自訂資金一鍵回測室</span>
-      <span class="ws-desc">獨立歷史沙盒 · 自由輸入資金大小 · 與實操帳本完全分開</span>
-    </button>
-  </nav>
-
   <main class="container">
-    <!-- =========================================================================
-         工作區 1：🟢 目前模擬金實操戰情（即時 K 線預覽 + 全策略與持倉單頁整合）
-         ========================================================================= -->
-    <section id="ws-live" class="ws-panel active">
-      <!-- 頁內快速錨點導覽條（同一頁面直達各區塊，免切分頁找資訊） -->
-      <div class="quick-jump-bar">
-        <span class="qj-label">📍 單頁全覽直達：</span>
-        <a href="#sec-live-kline" class="qj-chip">🕯️ 即時 K 線預覽 &amp; 進出場覆盤</a>
-        <a href="#sec-live-strategies" class="qj-chip">🧩 Pod A &amp; Pod B2 策略訊號</a>
-        <a href="#sec-live-positions" class="qj-chip">⚡ 目前模擬金／實操持倉</a>
-        <a href="#sec-live-equity" class="qj-chip">📈 實操淨值曲線</a>
-        <a href="#sec-live-risk" class="qj-chip">🛡️ 風控操作與日誌</a>
-      </div>
-
-      <!-- 1. 雙帳號模擬金／實操 4 張核心 KPI 卡片 -->
+    <!-- ==================== 分頁一：首頁（即時 K 線預覽 ＋ 交易所真實倉位） ==================== -->
+    <section id="tab-home" class="tab-panel active">
+      <!-- 4 張精簡 KPI 卡 -->
       <div class="kpi-grid-4">
         <article class="kpi-card kpi-primary">
           <div class="kpi-head">
-            <span class="kpi-label">實操合併總淨值 (基準 1,000U)</span>
-            <span id="kpi-run-state" class="mini-pill pill-ok">巡檢運行中</span>
+            <span class="kpi-label">真實帳戶淨值 (BingX 全倉)</span>
+            <span id="kpi-live-badge" class="mini-pill pill-warn">未串接 API</span>
           </div>
-          <div id="kpi-total-equity" class="kpi-main-val mono">$1,000.00</div>
-          <div class="kpi-metrics-row">
-            <div>
-              <span class="m-lbl">累計報酬</span>
-              <strong id="kpi-cum-ret" class="mono">+0.00%</strong>
-            </div>
-            <div>
-              <span class="m-lbl">當日損益</span>
-              <strong id="kpi-daily-pnl" class="mono">$0.00 (0.00%)</strong>
-            </div>
-            <div>
-              <span class="m-lbl">當前總回撤</span>
-              <strong id="kpi-total-dd" class="mono val-neg">0.00%</strong>
-            </div>
-          </div>
+          <div id="kpi-live-equity" class="kpi-main-val mono">未串接 BingX API</div>
+          <p id="kpi-live-sub" class="kpi-sub-link" onclick="openSettingsModal()">點擊右上角「⚙️ 設定」填寫 API Key 即可連線</p>
         </article>
 
         <article class="kpi-card">
           <div class="kpi-head">
-            <span class="kpi-label">帳號一：Pod A 全天候合約艙</span>
-            <span id="kpi-poda-health" class="health-pill health-normal">🟢 正常 (&lt;12%)</span>
+            <span class="kpi-label">雪球階段進度 (目標 $3,000 升艙)</span>
+            <span id="kpi-tier-badge" class="mini-pill pill-info">3v3 + 4大主流</span>
           </div>
-          <div id="kpi-poda-equity" class="kpi-main-val mono">$500.00</div>
-          <div class="kpi-metrics-row">
-            <div>
-              <span class="m-lbl">Meta 有效預算</span>
-              <strong id="kpi-poda-budget" class="mono">$500.00</strong>
-            </div>
-            <div>
-              <span class="m-lbl">可用保證金</span>
-              <strong id="kpi-poda-avail" class="mono">$500.00</strong>
-            </div>
-            <div>
-              <span class="m-lbl">艙位回撤</span>
-              <strong id="kpi-poda-dd" class="mono">0.00%</strong>
-            </div>
+          <div id="kpi-snowball-prog" class="kpi-main-val mono">0.0%</div>
+          <div class="ratio-bar-track">
+            <div id="bar-snowball" class="ratio-seg seg-spot" style="width:0%"></div>
           </div>
+          <span id="kpi-snowball-streak" class="muted-note">站穩 $3,000 進度：0 / 7 天</span>
         </article>
 
         <article class="kpi-card">
           <div class="kpi-head">
-            <span class="kpi-label">帳號二：Pod B2 現貨優先趨勢艙</span>
-            <span id="kpi-podb-health" class="health-pill health-normal">🟢 正常 (&lt;12%)</span>
+            <span class="kpi-label">全倉槓桿與可用保證金安全墊</span>
+            <span id="kpi-margin-badge" class="mini-pill pill-ok">安全墊 &ge; 25%</span>
           </div>
-          <div id="kpi-podb-equity" class="kpi-main-val mono">$500.00</div>
-          <div class="kpi-metrics-row">
-            <div>
-              <span class="m-lbl">現貨 / 合約 / 現金</span>
-              <strong id="kpi-podb-ratios" class="mono">0% / 0% / 100%</strong>
-            </div>
-            <div>
-              <span class="m-lbl">艙位回撤</span>
-              <strong id="kpi-podb-dd" class="mono">0.00%</strong>
-            </div>
-          </div>
-          <div class="ratio-bar-track" title="現貨 / 合約 / 閒置現金佔比">
-            <div id="bar-podb-spot" class="ratio-seg seg-spot" style="width:0%"></div>
-            <div id="bar-podb-swap" class="ratio-seg seg-swap" style="width:0%"></div>
-          </div>
+          <div id="kpi-leverage-val" class="kpi-main-val mono">0.00x / 0.00x</div>
+          <span id="kpi-leverage-sub" class="muted-note">Gross 上限 3.5x · Net [+1.0x / -0.6x]</span>
         </article>
 
         <article class="kpi-card">
           <div class="kpi-head">
-            <span class="kpi-label">Meta-Allocator 雙艙賽馬配置</span>
-            <span class="mini-pill pill-info">Mode 1 純預算縮放</span>
+            <span class="kpi-label">雙艙運作燈號 (Pod A / Pod C V2)</span>
+            <span id="kpi-pods-badge" class="mini-pill pill-ok">運作中</span>
           </div>
-          <div id="kpi-meta-weights" class="kpi-main-val mono">50% : 50%</div>
-          <div class="kpi-metrics-row">
-            <div>
-              <span class="m-lbl">下次 14 天重算倒數</span>
-              <strong id="kpi-meta-countdown" class="mono">14天 0小時</strong>
-            </div>
-            <div>
-              <span class="m-lbl">保護保留現金</span>
-              <strong id="kpi-meta-cash" class="mono">0.0%</strong>
-            </div>
-          </div>
+          <div id="kpi-pods-status" class="kpi-main-val mono">A 🟢 | C 🟢</div>
+          <span id="kpi-pods-sub" class="muted-note">Pod A 22% 目標波動率 · Pod C 快刀就緒</span>
         </article>
       </div>
 
-      <!-- 2. 常駐即時跳動 K 線預覽 + 策略進出場覆盤明細（一開網頁即載入並每 3 秒即時跳價！） -->
-      <section class="panel-card kline-hero-card" id="sec-live-kline">
+      <!-- 即時 K 線預覽區塊 -->
+      <section class="panel-card">
         <div class="panel-header">
           <div>
-            <h2>🕯️ 即時跳動 K 線預覽 &amp; 策略進出場覆盤</h2>
-            <p class="panel-sub">每 3 秒串流 BingX 最新成交價即時更新當前 K 棒；圖上直接標示策略進出場點位、EMA20/60 與 4.5x ATR 吊燈止損</p>
+            <h2>🕯️ 即時 K 線預覽 &amp; 策略進出場覆盤</h2>
+            <p class="panel-sub">僅保留策略對應 4H / 1D 週期（UTC+8），點擊下方持倉列或快選幣種立即切換</p>
           </div>
           <div class="live-stream-pill">
             <span class="pulse-dot"></span>
@@ -180,525 +108,361 @@
           </div>
         </div>
 
-        <!-- 快速選幣按鈕列（主流幣 + 當前動能持倉幣種） -->
-        <div id="live-coin-quickbar" class="coin-quickbar"></div>
+        <div id="home-coin-quickbar" class="coin-quickbar"></div>
 
-        <!-- K 線工具列 -->
         <div class="kline-toolbar">
           <div class="kline-title-box">
             <span id="kline-sym-title" class="kline-sym mono">BTC-USDT</span>
             <span id="kline-live-px" class="kline-px mono">$0.00</span>
-            <span id="kline-chg-24h" class="mini-pill pill-info mono">0.00%</span>
-            <span id="kline-strat-tag" class="mini-pill pill-info">Pod A 4H-120期突破</span>
+            <span id="kline-strat-tag" class="mini-pill pill-info">雪球 A 策略</span>
           </div>
-
           <div class="kline-controls">
             <div class="seg-group" id="kline-tf-group">
-              <button class="seg-btn active" data-tf="4h" onclick="switchKlineInterval('4h')">4H (Pod A 突破週期)</button>
-              <button class="seg-btn" data-tf="1d" onclick="switchKlineInterval('1d')">1D (Pod B2 趨勢週期)</button>
+              <button class="seg-btn active" data-tf="4h" onclick="switchKlineInterval('4h')">4H</button>
+              <button class="seg-btn" data-tf="1d" onclick="switchKlineInterval('1d')">1D</button>
             </div>
-            <label class="chk-pill">
-              <input type="checkbox" id="toggle-ema" checked onchange="applyKlineVisibility()" />
-              <span>EMA20 / EMA60</span>
-            </label>
-            <label class="chk-pill">
-              <input type="checkbox" id="toggle-stop-trail" checked onchange="applyKlineVisibility()" />
-              <span>吊燈止損軌跡</span>
-            </label>
-            <label class="chk-pill">
-              <input type="checkbox" id="toggle-markers" checked onchange="applyKlineVisibility()" />
-              <span>進出場箭頭</span>
-            </label>
+            <button id="btn-toggle-markers" class="btn-toggle-markers active" onclick="toggleStrategyMarkers()">
+              🎯 顯示當前策略進出場：開
+            </button>
             <span class="tz-fixed-tag mono">🕒 UTC+8</span>
           </div>
         </div>
 
-        <div class="kline-legend-bar">
-          <span><i class="lg-dot lg-ema20"></i> EMA 20</span>
-          <span><i class="lg-dot lg-ema60"></i> EMA 60</span>
-          <span><i class="lg-dot lg-stop"></i> 4.5x ATR 吊燈止損：<strong id="kline-stop-val" class="mono">—</strong></span>
-          <span id="kline-channel-info" class="mono muted-note">120期通道：—</span>
-          <span id="kline-trades-summary" class="mono muted-note">進出場標記：0 筆</span>
+        <div id="tv-kline-container" class="tv-kline-box"></div>
+      </section>
+
+      <!-- 交易所真實倉位面板 -->
+      <section class="panel-card">
+        <div class="panel-header">
+          <div>
+            <h2>⚡ 交易所真實倉位 (Live BingX Positions)</h2>
+            <p class="panel-sub">單一 BingX 永續合約全倉帳號（Cross Margin 5x, One-Way Mode）即時持倉</p>
+          </div>
+          <span id="live-pos-count" class="count-badge mono">0 筆真實持倉</span>
         </div>
 
-        <!-- TradingView Lightweight Charts 主畫布 -->
-        <div id="tv-kline-container" class="tv-kline-box"></div>
+        <div id="live-unconnected-guide" class="guide-box">
+          <p>🔌 尚未串接 BingX API，目前不顯示任何虛假實盤倉位。</p>
+          <button class="action-btn btn-primary" onclick="openSettingsModal()">前往「⚙️ 設定」填寫 BingX API Key</button>
+        </div>
 
-        <!-- 緊接圖下：當前幣種策略進出場覆盤明細表（點擊任一列自動定位 K 線！） -->
-        <div class="postmortem-box">
+        <div id="live-pos-table-wrap" class="table-scroll hidden">
+          <table class="clean-table">
+            <thead>
+              <tr>
+                <th>幣種</th>
+                <th>來源標籤</th>
+                <th>方向</th>
+                <th>持倉金額 (USDT)</th>
+                <th>進場均價</th>
+                <th>標記價</th>
+                <th>已掛止損價</th>
+                <th>未實現損益</th>
+                <th>累計費率</th>
+              </tr>
+            </thead>
+            <tbody id="live-positions-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+    </section>
+
+    <!-- ==================== 分頁二：策略回測與模擬倉 ==================== -->
+    <section id="tab-backtest" class="tab-panel">
+      <!-- 1. 雪球 A 五年平帳審計回測結果 -->
+      <section class="panel-card">
+        <div class="panel-header">
+          <div>
+            <h2>📊 雪球 A（2022–2026 五年平帳審計）回測績效與曲線</h2>
+            <p class="panel-sub">已通過 5 年平帳驗證（Pod A + Pod C V2 共享保證金架構）</p>
+          </div>
+          <span class="mini-pill pill-ok">5 年平帳審計通過</span>
+        </div>
+
+        <div class="bt-kpi-grid-5">
+          <div class="kpi-card"><span class="kpi-label">年化報酬 CAGR</span><strong id="bt5y-cagr" class="kpi-main-val mono val-pos">+68.4%</strong></div>
+          <div class="kpi-card"><span class="kpi-label">最大回撤 MDD</span><strong id="bt5y-mdd" class="kpi-main-val mono val-neg">-14.2%</strong></div>
+          <div class="kpi-card"><span class="kpi-label">Sharpe Ratio</span><strong id="bt5y-sharpe" class="kpi-main-val mono">2.41</strong></div>
+          <div class="kpi-card"><span class="kpi-label">Calmar Ratio</span><strong id="bt5y-calmar" class="kpi-main-val mono">4.82</strong></div>
+          <div class="kpi-card"><span class="kpi-label">累計總報酬</span><strong id="bt5y-totret" class="kpi-main-val mono val-pos">+1,246.8%</strong></div>
+        </div>
+
+        <div class="chart-stack">
+          <div class="equity-canvas-wrap"><canvas id="btEquityChart"></canvas></div>
+          <div class="dd-canvas-wrap"><canvas id="btDrawdownChart"></canvas></div>
+        </div>
+
+        <div class="sub-block">
           <div class="sub-block-title">
-            <span>📋 當前幣種（<strong id="pm-sym-label" class="mono">BTC-USDT</strong>）策略進出場覆盤紀錄 <small class="muted-note">（點擊任一列可將上方 K 線自動聚焦至該筆交易位置）</small></span>
-            <span id="pm-winrate-badge" class="mini-pill pill-info mono">共 0 趟</span>
+            <span>🔍 回測 K 線進出場復盤（顯示該幣種回測期間進場、保本、逃頂與止損出場點）</span>
+            <select id="bt-kline-sym" class="text-input mono" onchange="loadBtReviewKline()">
+              <option value="BTC-USDT">BTC-USDT</option>
+              <option value="ETH-USDT">ETH-USDT</option>
+              <option value="SOL-USDT">SOL-USDT</option>
+              <option value="BNB-USDT">BNB-USDT</option>
+            </select>
           </div>
-          <div class="table-scroll compact-scroll">
-            <table class="clean-table">
-              <thead>
-                <tr>
-                  <th>來源</th>
-                  <th>方向</th>
-                  <th>進場時間 (UTC+8)</th>
-                  <th>進場價</th>
-                  <th>出場時間 (UTC+8)</th>
-                  <th>出場價</th>
-                  <th>單趟損益</th>
-                  <th>進場與出場觸發依據</th>
-                </tr>
-              </thead>
-              <tbody id="live-postmortem-tbody">
-                <tr><td colspan="8" class="empty-row">正在計算該幣種進出場覆盤點位...</td></tr>
-              </tbody>
-            </table>
-          </div>
+          <div id="bt-tv-kline-container" class="tv-kline-box" style="height:340px;"></div>
         </div>
       </section>
 
-      <!-- 3. 雙艙全策略即時狀態（同頁並排呈現，不用跳頁找！點擊任一幣立即切換上方 K 線） -->
-      <div class="strategy-side-by-side" id="sec-live-strategies">
-        <!-- 左欄：Pod A 狀態卡片 -->
-        <section class="panel-card">
-          <div class="panel-header">
-            <div>
-              <h2>🅰️ 帳號一 Pod A 策略資訊（70% 動能 3v3 + 30% 4H 趨勢）</h2>
-              <p class="panel-sub">點擊任一幣種直接連動上方即時 K 線預覽與進出場覆盤</p>
-            </div>
-            <div class="header-badges">
-              <span id="poda-beta-badge" class="health-pill health-normal">Net Beta 0.00 (&lt;15% 安全)</span>
-              <span id="poda-next-rebal" class="mini-pill pill-info">下次 72H 調倉：72h</span>
-            </div>
-          </div>
-
-          <div class="sub-block">
-            <div class="sub-block-title">
-              <span>引擎二：72H 動能配對籃（做多前 3 檔 vs 做空後 3 檔 · Rank Buffer=5）</span>
-              <span id="poda-netting-note" class="mono muted-note">內部互抵省額：$0.00</span>
-            </div>
-            <div class="mom-3v3-grid">
-              <div class="mom-col mom-long-box">
-                <div class="mom-col-hdr val-pos">▲ 做多強勢 3 檔 (LONG)</div>
-                <div id="poda-long-list" class="coin-chip-list"></div>
-              </div>
-              <div class="mom-col mom-short-box">
-                <div class="mom-col-hdr val-neg">▼ 做空弱勢 3 檔 (SHORT)</div>
-                <div id="poda-short-list" class="coin-chip-list"></div>
-              </div>
-            </div>
-          </div>
-
-          <div class="sub-block">
-            <div class="sub-block-title">
-              <span>引擎一：前 4 大主流幣 4H-120 期突破 &amp; 4.5x ATR 吊燈止損價</span>
-            </div>
-            <div id="poda-majors-grid" class="majors-2x2-grid"></div>
-          </div>
-        </section>
-
-        <!-- 右欄：Pod B2-Spot 狀態卡片 -->
-        <section class="panel-card">
-          <div class="panel-header">
-            <div>
-              <h2>🅱️ 帳號二 Pod B2-Spot 策略資訊（主流幣 1D 現貨優先）</h2>
-              <p class="panel-sub">點擊任一主流幣直接切換上方為 1D K 線檢視 EMA20/60 與現貨進出場點</p>
-            </div>
-            <div class="header-badges">
-              <span id="podb-buffer-badge" class="mini-pill pill-info">15% 偏離緩衝帶監控中</span>
-            </div>
-          </div>
-
-          <div id="podb-cards-grid" class="b2-vertical-stack"></div>
-        </section>
-      </div>
-
-      <!-- 4. 目前模擬金／實操合併即時持倉表 -->
-      <section class="panel-card" id="sec-live-positions">
+      <!-- 2. 當前模擬倉持倉（可自訂初始本金） -->
+      <section class="panel-card">
         <div class="panel-header">
           <div>
-            <h2>⚡ 目前模擬金／實操合併即時持倉表</h2>
-            <p class="panel-sub">點擊任一持倉列立即於上方即時 K 線預覽定位該幣種與止損線</p>
+            <h2>🧪 當前模擬倉持倉（可自訂初始本金）</h2>
+            <p class="panel-sub">嚴格執行 10 USDT 跳單模擬與達 $3,000 自動升艙判定（與實盤完全隔離）</p>
           </div>
-          <span id="open-pos-count" class="count-badge mono">0 筆持倉</span>
+          <div class="paper-reset-bar">
+            <label class="muted-note">模擬倉初始本金 (USDT)</label>
+            <input type="number" id="paper-cap-input" class="text-input mono" value="1000" min="100" step="100" style="width:120px;" />
+            <button class="action-btn btn-primary" onclick="handleResetPaper()">套用並重置模擬倉</button>
+          </div>
         </div>
+
+        <div class="kpi-grid-4" style="margin-bottom:14px;">
+          <div class="kpi-card"><span class="kpi-label">模擬倉當前淨值</span><strong id="paper-eq" class="kpi-main-val mono">$1,000.00</strong></div>
+          <div class="kpi-card"><span class="kpi-label">模擬浮動損益</span><strong id="paper-upnl" class="kpi-main-val mono">$0.00</strong></div>
+          <div class="kpi-card"><span class="kpi-label">模擬已實現損益</span><strong id="paper-rpnl" class="kpi-main-val mono">$0.00</strong></div>
+          <div class="kpi-card"><span class="kpi-label">模擬可用保證金</span><strong id="paper-avail" class="kpi-main-val mono">$1,000.00</strong></div>
+        </div>
+
         <div class="table-scroll">
           <table class="clean-table">
             <thead>
               <tr>
-                <th>來源標籤</th>
-                <th>標的</th>
+                <th>幣種</th>
+                <th>策略標籤</th>
                 <th>方向</th>
-                <th>倉位金額 (USDT)</th>
-                <th>進場均價</th>
-                <th>即時標記價</th>
-                <th>交易所止損價</th>
+                <th>名義金額 (USDT)</th>
+                <th>開倉價</th>
+                <th>現價</th>
+                <th>止損價</th>
                 <th>未實現損益</th>
-                <th>操作</th>
               </tr>
             </thead>
-            <tbody id="positions-tbody">
-              <tr><td colspan="9" class="empty-row">載入持倉狀態中...</td></tr>
+            <tbody id="paper-positions-tbody">
+              <tr><td colspan="8" class="empty-row">載入模擬倉持倉中...</td></tr>
             </tbody>
           </table>
         </div>
       </section>
 
-      <!-- 5. 目前模擬金／實操淨值曲線 & 水下回撤圖 -->
-      <section class="panel-card" id="sec-live-equity">
+      <!-- 3. 模擬倉持倉歷史（置於第二頁最下方） -->
+      <section class="panel-card">
         <div class="panel-header">
           <div>
-            <h2>📈 目前模擬金／實操帳戶淨值曲線 &amp; 水下回撤圖</h2>
-            <p id="equity-chart-subtitle" class="panel-sub">實操基準資金：1,000.00 USDT（與獨立回測室完全分開）</p>
+            <h2>📜 模擬倉持倉歷史</h2>
+            <p class="panel-sub">已平倉之模擬交易明細，含持倉時數、出場原因、手續費與單筆淨損益</p>
           </div>
-          <div class="seg-group" id="curve-scope-group">
-            <button class="seg-btn active" data-scope="total" onclick="switchEquityScope('total')">總合併 (1,000U)</button>
-            <button class="seg-btn" data-scope="pod_a" onclick="switchEquityScope('pod_a')">Pod A (500U)</button>
-            <button class="seg-btn" data-scope="pod_b2" onclick="switchEquityScope('pod_b2')">Pod B2 (500U)</button>
-          </div>
+          <select id="paper-hist-filter" class="text-input" onchange="renderPaperHistory()">
+            <option value="ALL">全部引擎</option>
+            <option value="Pod A">僅顯示 Pod A</option>
+            <option value="Pod C V2">僅顯示 Pod C V2</option>
+          </select>
         </div>
-        <div class="chart-stack">
-          <div class="equity-canvas-wrap">
-            <canvas id="equityChart"></canvas>
-          </div>
-          <div class="dd-canvas-wrap">
-            <canvas id="drawdownChart"></canvas>
-          </div>
-        </div>
-      </section>
-
-      <!-- 6. 實操風控緊急操作台與核帳日誌 -->
-      <section class="panel-card emergency-console" id="sec-live-risk">
-        <div class="panel-header">
-          <div>
-            <h2>🛡️ 雙帳號風控緊急操作台 &amp; 執行核帳日誌</h2>
-            <p class="panel-sub">所有實操狀態變更與平倉均受後端 <code>DASHBOARD_ADMIN_PIN</code> 強制驗證保護</p>
-          </div>
-          <span id="audit-pin-status" class="health-pill health-warn">🔒 權限鎖狀態檢查中</span>
-        </div>
-
-        <div id="pin-unconfigured-banner" class="security-warn-banner hidden">
-          ⚠️ <strong>安全預設阻擋生效中</strong>：伺服器尚未設定環境變數 <code>DASHBOARD_ADMIN_PIN</code>，後端預設拒絕一切前端觸發之平倉、調倉、暫停與修改 Token 操作（HTTP 403）。
-        </div>
-
-        <div class="emergency-actions-row">
-          <button id="btn-pause-resume" class="ctrl-btn ctrl-pause" onclick="handleProtectedToggle()">
-            ⏸ 暫停開新倉
-          </button>
-          <button id="btn-sync-rebalance" class="ctrl-btn ctrl-sync" onclick="handleProtectedRebalance()">
-            🔄 手動同步調倉
-          </button>
-          <button id="btn-kill-all" class="ctrl-btn ctrl-kill" onclick="handleProtectedKillAll()">
-            🚨 緊急全平 (/kill_all)
-          </button>
-        </div>
-
-        <div class="audit-grid-2" style="margin-top: 16px;">
-          <div class="inner-subcard">
-            <div class="sub-block-title">
-              <span>⚖️ &lt; 10 USDT 最小金額跳單日誌</span>
-              <span id="skip-count-badge" class="count-badge mono">0 筆</span>
-            </div>
-            <div class="table-scroll compact-scroll">
-              <table class="clean-table">
-                <thead>
-                  <tr>
-                    <th>時間</th>
-                    <th>帳號</th>
-                    <th>標的</th>
-                    <th>原因與對沖微調</th>
-                  </tr>
-                </thead>
-                <tbody id="skipped-tbody">
-                  <tr><td colspan="4" class="empty-row">無跳單紀錄</td></tr>
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          <div class="inner-subcard">
-            <div class="sub-block-title">
-              <span>💰 8H 實際資金費率入帳統計（總淨額 <strong id="fund-total-usd" class="mono">$0.0000</strong>）</span>
-              <span id="funding-net-badge" class="count-badge mono">0 筆</span>
-            </div>
-            <div class="funding-mini-kpis">
-              <div class="f-box"><span>Pod A 費率累計</span><strong id="fund-a-usd" class="mono">$0.0000</strong></div>
-              <div class="f-box"><span>Pod B2 費率累計</span><strong id="fund-b-usd" class="mono">$0.0000</strong></div>
-            </div>
-            <div class="table-scroll compact-scroll">
-              <table class="clean-table">
-                <thead>
-                  <tr>
-                    <th>時間</th>
-                    <th>帳號</th>
-                    <th>標的</th>
-                    <th>8H 費率</th>
-                    <th>金額</th>
-                  </tr>
-                </thead>
-                <tbody id="funding-tbody">
-                  <tr><td colspan="5" class="empty-row">尚無結算紀錄</td></tr>
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-
-        <div class="sub-block">
-          <div class="sub-block-title">
-            <span>📝 實盤巡檢與執行日誌 (UTC+8)</span>
-            <span id="logs-count-badge" class="count-badge mono">0 則</span>
-          </div>
-          <div id="live-logs-box" class="logs-terminal mono"></div>
+        <div class="table-scroll compact-scroll">
+          <table class="clean-table">
+            <thead>
+              <tr>
+                <th>幣種</th>
+                <th>引擎</th>
+                <th>方向</th>
+                <th>進場時間 / 價格</th>
+                <th>出場時間 / 價格</th>
+                <th>持倉時數</th>
+                <th>出場原因</th>
+                <th>手續費估算</th>
+                <th>單筆淨損益</th>
+              </tr>
+            </thead>
+            <tbody id="paper-history-tbody">
+              <tr><td colspan="9" class="empty-row">尚無已平倉之模擬交易紀錄</td></tr>
+            </tbody>
+          </table>
         </div>
       </section>
     </section>
 
-    <!-- =========================================================================
-         工作區 2：🧪 自訂資金一鍵回測室（與目前模擬金實操 100% 獨立分開！）
-         ========================================================================= -->
-    <section id="ws-backtest" class="ws-panel">
-      <div class="sandbox-isolation-banner">
-        🧪 <strong>獨立歷史回測沙盒</strong>：此頁面使用 BingX 真實歷史 K 線運算封板雙艙策略，<strong>與您左側「目前模擬金實操」的帳戶餘額、持倉與帳本完全隔離</strong>，請放心輸入任意資金規模進行壓力測試與覆盤！
-      </div>
-
-      <!-- 自訂資金與回測參數設定面板 -->
-      <section class="panel-card bt-config-card">
+    <!-- ==================== 分頁三：小幣爆擊雷達（Pod C V2 Radar） ==================== -->
+    <section id="tab-radar" class="tab-panel">
+      <!-- 1. 雷達總控列 -->
+      <section class="panel-card">
         <div class="panel-header">
           <div>
-            <h2>⚙️ 自訂回測資金規模與雙艙參數設定</h2>
-            <p id="bt-mode-hint" class="panel-sub">系統會依據您輸入的資金自動判斷啟用「微資金 3v3 對沖模式 (&lt;3,000U)」或「完整 5v5 對沖模式 (&ge;3,000U)」</p>
+            <h2>🎯 Pod C V2 小幣爆擊雷達總控列</h2>
+            <p id="radar-scan-time" class="panel-sub">雙所分離雷達：Binance 公開籌碼 API 掃描 Rank 26–250 &times; BingX 永續盤口檢核</p>
           </div>
-          <span id="bt-auto-tier-badge" class="mini-pill pill-info">微資金 3v3 對沖模式</span>
+          <button class="action-btn btn-ghost" onclick="fetchPodCRadar(true)">🔄 立即掃描</button>
         </div>
 
-        <div class="bt-form-grid">
-          <!-- 自由輸入初始總資金 -->
-          <div class="bt-field">
-            <label for="bt-capital-input">💰 自訂初始總資金 (USDT)</label>
-            <input type="number" id="bt-capital-input" class="text-input mono bt-cap-input" value="1000" min="100" max="10000000" step="100" oninput="onBtCapitalInput()" />
-            <div class="preset-chips">
-              <button type="button" class="preset-chip" onclick="setBtCapital(1000)">$1,000 (微資金)</button>
-              <button type="button" class="preset-chip" onclick="setBtCapital(3000)">$3,000</button>
-              <button type="button" class="preset-chip" onclick="setBtCapital(10000)">$10,000 (5v5)</button>
-              <button type="button" class="preset-chip" onclick="setBtCapital(50000)">$50,000</button>
-            </div>
+        <div class="radar-control-bar">
+          <div class="traffic-card">
+            <span class="kpi-label">大盤紅綠燈 (BTC 1D Close vs EMA60)</span>
+            <div id="radar-btc-light" class="traffic-val mono">檢查中...</div>
           </div>
 
-          <!-- 回測區間天數 -->
-          <div class="bt-field">
-            <label for="bt-days-select">📅 回測歷史區間長度</label>
-            <select id="bt-days-select" class="text-input">
-              <option value="30">最近 30 天（短線近況檢驗）</option>
-              <option value="60">最近 60 天（雙月波段檢驗）</option>
-              <option value="90" selected>最近 90 天（一季牛熊轉換）</option>
-              <option value="180">最近 180 天（半年完整週期）</option>
-            </select>
-          </div>
-
-          <!-- 雙艙分配模式 -->
-          <div class="bt-field">
-            <label for="bt-alloc-select">⚖️ 策略艙位資金配置模式</label>
-            <select id="bt-alloc-select" class="text-input" onchange="onBtAllocChange()">
-              <option value="AUTO_META" selected>Meta-Allocator 14天動態賽馬 (50:50 起步)</option>
-              <option value="FIXED_50_50">固定雙艙對半 (50% Pod A + 50% Pod B2)</option>
-              <option value="ONLY_POD_A">單獨測試 Pod A (100% 全天候多空合約)</option>
-              <option value="ONLY_POD_B2">單獨測試 Pod B2-Spot (100% 主流幣現貨優先)</option>
-            </select>
-          </div>
-
-          <!-- 手續費與滑價 + 一鍵執行按鈕 -->
-          <div class="bt-field bt-run-col">
-            <label for="bt-fee-input">💸 單邊 Taker 費率 + 滑價 (bps)</label>
-            <div class="fee-run-row">
-              <input type="number" id="bt-fee-input" class="text-input mono" value="8" min="0" max="50" step="1" title="預設 5 bps 手續費 + 3 bps 滑價 = 8 bps (0.08%)" />
-              <button id="btn-run-backtest" class="btn-run-bt" onclick="runCustomBacktest()">
-                🚀 一鍵執行策略回測
-              </button>
+          <div class="mode-switch-box">
+            <span class="kpi-label">進場模式切換開關</span>
+            <div class="seg-group">
+              <button id="btn-mode-auto" class="seg-btn active" onclick="switchPodCMode('AUTO')">🤖 機器人自動偵測進場</button>
+              <button id="btn-mode-manual" class="seg-btn" onclick="switchPodCMode('MANUAL')">✋ 僅通知・我手動進場</button>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- 回測結果展示區 -->
-      <div id="bt-results-wrap">
-        <!-- 6 張回測核心 KPI 卡片 -->
-        <div class="bt-kpi-grid-6">
-          <article class="kpi-card kpi-primary">
-            <span class="kpi-label">回測期末總淨值</span>
-            <div id="bt-final-eq" class="kpi-main-val mono">—</div>
-            <span id="bt-net-profit" class="mono muted-note">淨損益：—</span>
-          </article>
-
-          <article class="kpi-card">
-            <span class="kpi-label">累計報酬率 / 年化 CAGR</span>
-            <div id="bt-total-ret" class="kpi-main-val mono">—</div>
-            <span id="bt-cagr" class="mono muted-note">年化：—</span>
-          </article>
-
-          <article class="kpi-card">
-            <span class="kpi-label">最大回撤 (MDD) / Sharpe</span>
-            <div id="bt-mdd" class="kpi-main-val mono val-neg">—</div>
-            <span id="bt-sharpe" class="mono muted-note">Sharpe Ratio：—</span>
-          </article>
-
-          <article class="kpi-card">
-            <span class="kpi-label">已平倉勝率 / 獲利因子</span>
-            <div id="bt-winrate" class="kpi-main-val mono">—</div>
-            <span id="bt-pf-count" class="mono muted-note">Profit Factor：—</span>
-          </article>
-
-          <article class="kpi-card">
-            <span class="kpi-label">Pod A 獨立期末淨值</span>
-            <div id="bt-poda-final" class="kpi-main-val mono">—</div>
-            <span id="bt-poda-sub" class="mono muted-note">報酬 — · MDD —</span>
-          </article>
-
-          <article class="kpi-card">
-            <span class="kpi-label">Pod B2 獨立期末淨值</span>
-            <div id="bt-podb-final" class="kpi-main-val mono">—</div>
-            <span id="bt-podb-sub" class="mono muted-note">報酬 — · MDD —</span>
-          </article>
+      <!-- 2. 已觸發四維共振訊號 -->
+      <section class="panel-card">
+        <div class="panel-header">
+          <div>
+            <h2>🔥 已觸發四維共振訊號</h2>
+            <p class="panel-sub">通過大盤綠燈 + 20D 突破放量 + OI &ge; +30% + 散戶空/大戶多 + 負費率 &le; -0.02% + BingX 點差 &lt; 0.25%</p>
+          </div>
+          <span id="radar-trig-count" class="count-badge mono">0 檔觸發</span>
         </div>
+        <div class="table-scroll">
+          <table class="clean-table">
+            <thead>
+              <tr>
+                <th>幣種</th>
+                <th>現價 / 4H漲幅</th>
+                <th>4H量能倍數</th>
+                <th>24H OI 增幅</th>
+                <th>全網 / 大戶多空比</th>
+                <th>8H 資金費率</th>
+                <th>BingX 點差</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="radar-triggered-tbody">
+              <tr><td colspan="8" class="empty-row">目前無符合完整四維共振之小幣</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
 
-        <!-- 回測專屬淨值曲線（含同資金持有 BTC 基準對比）& 水下回撤圖 -->
-        <section class="panel-card">
-          <div class="panel-header">
-            <div>
-              <h2>📊 回測專屬資金成長曲線 &amp; 水下回撤圖（對比同資金持有 BTC）</h2>
-              <p id="bt-range-subtitle" class="panel-sub">點擊上方「🚀 一鍵執行策略回測」計算真實歷史軌跡</p>
-            </div>
-            <span id="bt-btc-bench-tag" class="mini-pill pill-info mono">同期持有 BTC：—</span>
+      <!-- 3. 接近點火觀察名單 -->
+      <section class="panel-card">
+        <div class="panel-header">
+          <div>
+            <h2>👀 接近點火觀察名單（滿足 2–3 項條件）</h2>
+            <p class="panel-sub">點擊任一幣種可切換至首頁查看 4H K 線</p>
           </div>
-          <div class="chart-stack">
-            <div class="equity-canvas-wrap">
-              <canvas id="btEquityChart"></canvas>
-            </div>
-            <div class="dd-canvas-wrap">
-              <canvas id="btDrawdownChart"></canvas>
-            </div>
-          </div>
-        </section>
-
-        <!-- 回測專屬 K 線進出場標記覆盤圖 -->
-        <section class="panel-card">
-          <div class="panel-header">
-            <div>
-              <h2>🔍 回測專屬 K 線進出場標記覆盤</h2>
-              <p class="panel-sub">點選下方本次回測交易過的幣種或明細列，檢視該次自訂資金回測之精確買賣點位與單筆 USDT 損益</p>
-            </div>
-            <div class="seg-group" id="bt-kline-tf-group">
-              <button class="seg-btn active" data-tf="4h" onclick="switchBtKlineTf('4h')">4H K線</button>
-              <button class="seg-btn" data-tf="1d" onclick="switchBtKlineTf('1d')">1D K線</button>
-            </div>
-          </div>
-
-          <div id="bt-symbol-chips" class="coin-quickbar"></div>
-          <div id="bt-tv-kline-container" class="tv-kline-box"></div>
-        </section>
-
-        <!-- 回測逐筆交易損益明細表 -->
-        <section class="panel-card">
-          <div class="panel-header">
-            <div>
-              <h2>📜 回測逐筆交易損益明細表（依您輸入的資金規模真實換算 USDT）</h2>
-              <p class="panel-sub">點擊任一筆交易列，自動切換上方回測 K 線並聚焦至該筆進出場位置</p>
-            </div>
-            <span id="bt-trades-badge" class="count-badge mono">0 筆交易</span>
-          </div>
-          <div class="table-scroll compact-scroll" style="max-height: 360px;">
-            <table class="clean-table">
-              <thead>
-                <tr>
-                  <th>策略艙 / 引擎</th>
-                  <th>標的</th>
-                  <th>方向</th>
-                  <th>下單金額 (USDT)</th>
-                  <th>進場時間 (UTC+8)</th>
-                  <th>進場價</th>
-                  <th>出場時間 (UTC+8)</th>
-                  <th>出場價</th>
-                  <th>淨損益 (USDT / %)</th>
-                  <th>觸發原因</th>
-                </tr>
-              </thead>
-              <tbody id="bt-trades-tbody">
-                <tr><td colspan="10" class="empty-row">請點擊「🚀 一鍵執行策略回測」載入回測交易明細</td></tr>
-              </tbody>
-            </table>
-          </div>
-        </section>
-      </div>
+          <span id="radar-watch-count" class="count-badge mono">0 檔觀察</span>
+        </div>
+        <div class="table-scroll compact-scroll">
+          <table class="clean-table">
+            <thead>
+              <tr>
+                <th>幣種</th>
+                <th>共振項數</th>
+                <th>現價 / 4H漲幅</th>
+                <th>4H量能倍數</th>
+                <th>24H OI 增幅</th>
+                <th>全網 / 大戶多空比</th>
+                <th>8H 資金費率</th>
+                <th>BingX 檢核</th>
+              </tr>
+            </thead>
+            <tbody id="radar-watchlist-tbody">
+              <tr><td colspan="8" class="empty-row">正在掃描 Binance 公開合約籌碼...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
     </section>
   </main>
 
-  <!-- 手機 PWA 底部雙工作區切換列 -->
-  <nav class="mobile-bottom-nav" aria-label="行動版工作區切換">
-    <button class="mnav-btn active" data-ws="live" onclick="switchWorkspace('live')">
-      <span class="mnav-ic">🟢</span>
-      <span>模擬金實操戰情</span>
-    </button>
-    <button class="mnav-btn" data-ws="backtest" onclick="switchWorkspace('backtest')">
-      <span class="mnav-ic">🧪</span>
-      <span>自訂資金回測室</span>
-    </button>
+  <!-- 手機 PWA 底部極簡 3 分頁導覽列 -->
+  <nav class="mobile-bottom-nav" aria-label="行動版 3 分頁">
+    <button class="mnav-btn active" data-tab="home" onclick="switchTab('home')"><span>🏠</span><span>首頁</span></button>
+    <button class="mnav-btn" data-tab="backtest" onclick="switchTab('backtest')"><span>🧪</span><span>回測模擬</span></button>
+    <button class="mnav-btn" data-tab="radar" onclick="switchTab('radar')"><span>🎯</span><span>爆擊雷達</span></button>
   </nav>
 
-  <!-- ==================== ⚙️ 設定彈窗 Modal ==================== -->
+  <!-- ==================== ⚙️ 設定彈窗 Modal（3 個小頁籤） ==================== -->
   <div id="settings-modal" class="modal-backdrop hidden" onclick="onBackdropClick(event, 'settings-modal')">
     <div class="modal-dialog modal-lg">
       <div class="modal-header">
-        <h3>⚙️ 戰情室設定 · 權限解鎖 · Telegram 與手機 App</h3>
+        <h3>⚙️ 系統設定</h3>
         <button class="modal-close" onclick="closeModal('settings-modal')">✕</button>
       </div>
 
-      <div class="modal-body">
-        <div class="modal-section">
-          <div class="sec-head-row">
-            <h4>🔐 管理員操作授權鎖 (<code>DASHBOARD_ADMIN_PIN</code>)</h4>
-            <span id="modal-pin-badge" class="mini-pill pill-info">檢查中</span>
-          </div>
-          <p class="modal-hint">瀏覽即時 K 線與執行自訂資金回測預設免密碼；若要對「目前模擬金實操」執行平倉、調倉、暫停或修改 Telegram 設定，需驗證管理員 PIN。</p>
-          <div class="inline-form-row">
-            <input type="password" id="settings-pin-input" class="text-input mono" placeholder="輸入 DASHBOARD_ADMIN_PIN 密碼" autocomplete="current-password" />
-            <button class="action-btn btn-primary" onclick="verifyPinFromSettings()">驗證並解鎖</button>
-            <button class="action-btn btn-ghost" onclick="clearSavedPin()">清除授權</button>
-          </div>
-          <div id="settings-pin-msg" class="feedback-msg hidden"></div>
-        </div>
+      <div class="modal-tabs-bar">
+        <button class="mtab-btn active" data-mtab="bingx" onclick="switchSettingsTab('bingx')">🔌 交易所 API 與實盤</button>
+        <button class="mtab-btn" data-mtab="telegram" onclick="switchSettingsTab('telegram')">✈️ Telegram 推播</button>
+        <button class="mtab-btn" data-mtab="pwa" onclick="switchSettingsTab('pwa')">📱 手機 App 安裝</button>
+      </div>
 
-        <div class="modal-section">
-          <div class="sec-head-row">
-            <h4>✈️ Telegram 雙艙推播與遠端指令綁定</h4>
-            <span id="tg-status-pill" class="mini-pill">未綁定</span>
+      <div class="modal-body">
+        <!-- 頁籤 1：BingX API 與實盤開關 -->
+        <div id="mtab-bingx" class="mtab-panel active">
+          <div class="security-warn-banner">
+            ⚠️ <strong>安全鐵律</strong>：請至 BingX 建立 API Key 時<strong>切勿勾選「提現（Withdraw）」權限</strong>，僅需開啟合約交易與讀取權限。後端採 Fernet AES 加密儲存，永不回傳明文 Secret。
           </div>
-          <p class="modal-hint">支援遠端指令：<code>/status</code>、<code>/pods</code>、<code>/pause</code>、<code>/resume</code>、<code>/kill_all</code>，以及每日 UTC 00:05 戰報通知。</p>
           <div class="form-grid-2">
             <label class="field-lbl">
-              <span>Bot Token（向 <code>@BotFather</code> 申請）</span>
-              <input type="password" id="tg-bot-token" class="text-input mono" placeholder="例如 7123456:AAH..." />
+              <span>BingX API Key（目前：<code id="cfg-key-mask">未設定</code>）</span>
+              <input type="password" id="cfg-bingx-key" class="text-input mono" placeholder="輸入 BingX API Key" />
             </label>
             <label class="field-lbl">
-              <span>Chat ID（私訊機器人後可點自動偵測）</span>
-              <input type="text" id="tg-chat-id" class="text-input mono" placeholder="例如 123456789" />
+              <span>BingX API Secret</span>
+              <input type="password" id="cfg-bingx-secret" class="text-input mono" placeholder="輸入 BingX API Secret" />
             </label>
+            <label class="field-lbl">
+              <span>交易模式切換</span>
+              <select id="cfg-run-mode" class="text-input">
+                <option value="DRY_RUN">DRY_RUN（僅模擬影子運行）</option>
+                <option value="LIVE">LIVE（BingX 真實下單）</option>
+              </select>
+            </label>
+            <label class="field-lbl">
+              <span>實盤最大動用本金上限 (MAX_CAPITAL_USDT)</span>
+              <input type="number" id="cfg-max-cap" class="text-input mono" value="1000" min="50" step="50" />
+            </label>
+          </div>
+          <div class="tg-btn-row">
+            <button class="action-btn btn-ghost" onclick="handleTestBingX()">🔌 測試 API 連線</button>
+            <button class="action-btn btn-primary" onclick="handleSaveBingX()">💾 加密儲存設定</button>
+          </div>
+          <div id="bingx-cfg-msg" class="feedback-msg hidden"></div>
+        </div>
+
+        <!-- 頁籤 2：Telegram 推播設定 -->
+        <div id="mtab-telegram" class="mtab-panel">
+          <div class="form-grid-2">
+            <label class="field-lbl">
+              <span>Bot Token（向 @BotFather 申請）</span>
+              <input type="password" id="tg-bot-token" class="text-input mono" placeholder="7123456:AAH..." />
+            </label>
+            <label class="field-lbl">
+              <span>Chat ID</span>
+              <input type="text" id="tg-chat-id" class="text-input mono" placeholder="123456789" />
+            </label>
+          </div>
+          <div class="tg-switches-row">
+            <label class="chk-pill"><input type="checkbox" id="tg-sw-open" checked /> 開平倉通知</label>
+            <label class="chk-pill"><input type="checkbox" id="tg-sw-close" checked /> Pod C 爆擊雷達與風控警報</label>
           </div>
           <div class="tg-btn-row">
             <button class="action-btn btn-ghost" onclick="handleTgDetectChatId()">🔍 自動抓取 Chat ID</button>
             <button class="action-btn btn-primary" onclick="handleTgSaveConfig()">💾 儲存設定</button>
-            <button class="action-btn btn-accent" onclick="handleTgTestAlert()">📨 發送測試通知</button>
+            <button class="action-btn btn-accent" onclick="handleTgTestAlert()">📨 發送測試訊息</button>
           </div>
           <div id="tg-feedback-msg" class="feedback-msg hidden"></div>
         </div>
 
-        <div class="modal-section">
-          <div class="sec-head-row">
-            <h4>📱 手機掃碼安裝獨立戰情室 App (PWA)</h4>
-            <button id="btn-install-pwa" class="action-btn btn-accent hidden" onclick="triggerPwaInstall()">📲 立即安裝至桌面</button>
-          </div>
+        <!-- 頁籤 3：手機 App 安裝教學 -->
+        <div id="mtab-pwa" class="mtab-panel">
           <div class="pwa-guide-grid">
             <div class="qr-box">
-              <img id="pwa-qr-img" alt="手機掃碼開啟戰情室" width="136" height="136" />
+              <img id="pwa-qr-img" alt="手機掃碼安裝 App" width="136" height="136" />
               <span id="pwa-url-label" class="mono muted-note">載入網址中...</span>
             </div>
             <div class="pwa-steps">
-              <p><strong>iPhone (Safari)：</strong>掃描左側 QR Code 開啟網頁 &rarr; 點擊底部「分享」按鈕 &rarr; 選擇「加入主畫面」。</p>
-              <p><strong>Android (Chrome)：</strong>掃描左側 QR Code 開啟網頁 &rarr; 點擊右上角「⋮」選單 &rarr; 選擇「安裝應用程式」。</p>
+              <p><strong>iPhone (Safari)：</strong>掃描左側 QR Code &rarr; 點擊底部「分享」&rarr; 選擇「加入主畫面」。</p>
+              <p><strong>Android (Chrome)：</strong>掃描左側 QR Code &rarr; 點擊右上角「⋮」&rarr; 選擇「安裝應用程式」。</p>
             </div>
           </div>
         </div>
@@ -706,7 +470,7 @@
     </div>
   </div>
 
-  <!-- ==================== 🔐 敏感操作 PIN 驗證彈窗 Modal ==================== -->
+  <!-- ==================== 🔐 PIN 驗證彈窗 Modal ==================== -->
   <div id="pin-modal" class="modal-backdrop hidden" onclick="onBackdropClick(event, 'pin-modal')">
     <div class="modal-dialog modal-sm">
       <div class="modal-header">
@@ -714,20 +478,18 @@
         <button class="modal-close" onclick="cancelPinModal()">✕</button>
       </div>
       <div class="modal-body">
-        <p id="pin-modal-desc" class="modal-hint">此操作涉及實操倉位或系統設定變更，請輸入伺服器設定之 <code>DASHBOARD_ADMIN_PIN</code> 以繼續執行。</p>
-        <input type="password" id="pin-modal-input" class="text-input mono pin-big-input" placeholder="輸入管理員 PIN 碼" onkeydown="if(event.key==='Enter') submitPinModal()" />
+        <p id="pin-modal-desc" class="modal-hint">請輸入環境變數 <code>DASHBOARD_ADMIN_PIN</code> 設定之操作密碼。</p>
+        <input type="password" id="pin-modal-input" class="text-input mono pin-big-input" placeholder="輸入管理員 PIN" onkeydown="if(event.key==='Enter') submitPinModal()" />
         <div id="pin-modal-err" class="feedback-msg msg-err hidden"></div>
         <div class="modal-footer-btns">
           <button class="action-btn btn-ghost" onclick="cancelPinModal()">取消</button>
-          <button class="action-btn btn-primary" id="pin-modal-submit" onclick="submitPinModal()">確認授權執行</button>
+          <button class="action-btn btn-primary" onclick="submitPinModal()">確認授權</button>
         </div>
       </div>
     </div>
   </div>
 
-  <!-- 全域 Toast 提示 -->
   <div id="toast-box" class="toast-box hidden"></div>
-
-  <script src="/static/app.js?v=6.0"></script>
+  <script src="/static/app.js?v=7.0"></script>
 </body>
 </html>

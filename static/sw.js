@@ -1,43 +1,22 @@
-const CACHE_NAME = 'bingx-dual-pod-pwa-v6';
-const STATIC_ASSETS = [
-  '/',
-  '/manifest.json',
-  '/static/styles.css?v=6.0',
-  '/static/app.js?v=6.0',
-  '/static/icons/icon-192.png',
-  '/static/icons/icon-512.png'
-];
+const CACHE_NAME = 'snowball-a-pwa-v7';
+const STATIC_ASSETS = ['/', '/manifest.json', '/static/styles.css?v=7.0', '/static/app.js?v=7.0'];
 
-self.addEventListener('install', (event) => {
+self.addEventListener('install', (e) => {
   self.skipWaiting();
-  event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(STATIC_ASSETS).catch(() => {}))
+  e.waitUntil(caches.open(CACHE_NAME).then((c) => c.addAll(STATIC_ASSETS).catch(() => {})));
+});
+
+self.addEventListener('activate', (e) => {
+  e.waitUntil(
+    caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))).then(() => self.clients.claim())
   );
 });
 
-self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
-    ).then(() => self.clients.claim())
-  );
-});
-
-self.addEventListener('fetch', (event) => {
-  const url = new URL(event.request.url);
+self.addEventListener('fetch', (e) => {
+  const url = new URL(e.request.url);
   if (url.pathname.startsWith('/api/') || url.pathname === '/healthz') {
-    event.respondWith(fetch(event.request));
+    e.respondWith(fetch(e.request));
     return;
   }
-  event.respondWith(
-    fetch(event.request)
-      .then((res) => {
-        if (event.request.method === 'GET' && res.status === 200) {
-          const clone = res.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
-        }
-        return res;
-      })
-      .catch(() => caches.match(event.request))
-  );
+  e.respondWith(fetch(e.request).catch(() => caches.match(e.request)));
 });

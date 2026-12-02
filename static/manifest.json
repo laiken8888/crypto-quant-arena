@@ -1,7 +1,7 @@
 {
-  "name": "BingX 雙帳號微資金實盤戰情室",
-  "short_name": "BingX雙艙",
-  "description": "BingX 永續合約 Swap V2 + 現貨雙獨立微資金帳號 (500U Pod A + 500U Pod B2-Spot) 實盤戰情室",
+  "name": "Snowball A 量化戰情室",
+  "short_name": "Snowball A",
+  "description": "雪球 A (Pod A + Pod C V2) BingX 永續合約全倉實盤戰情室與小幣爆擊雷達",
   "start_url": "/?source=pwa",
   "scope": "/",
   "display": "standalone",
@@ -9,17 +9,7 @@
   "background_color": "#070b14",
   "theme_color": "#0b1120",
   "icons": [
-    {
-      "src": "/static/icons/icon-192.png",
-      "sizes": "192x192",
-      "type": "image/png",
-      "purpose": "any maskable"
-    },
-    {
-      "src": "/static/icons/icon-512.png",
-      "sizes": "512x512",
-      "type": "image/png",
-      "purpose": "any maskable"
-    }
+    { "src": "/static/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "/static/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
   ]
 }
