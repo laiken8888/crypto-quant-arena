@@ -346,6 +346,16 @@ function toggleStrategyMarkers() {
   applyHomeKlineMarkers();
 }
 
+function fmtUtc8Exact(sec, showSec = false) {
+  if (!sec) return '—';
+  const opts = {
+    timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hour12: false,
+  };
+  if (showSec) opts.second = '2-digit';
+  return new Intl.DateTimeFormat('zh-TW', opts).format(new Date(sec * 1000)) + ' (UTC+8)';
+}
+
 function ensureTvChart() {
   const c = document.getElementById('tv-kline-container');
   if (tvChart || !c) return;
@@ -353,28 +363,61 @@ function ensureTvChart() {
     width: c.clientWidth || 860,
     height: 410,
     layout: { background: { type: 'solid', color: '#080d1a' }, textColor: '#94a3b8' },
-    localization: { locale: 'zh-TW', timeFormatter: (ts) => fmtUtc8Full(ts) },
-    grid: { vertLines: { color: 'rgba(148,163,184,0.07)' }, horzLines: { color: 'rgba(148,163,184,0.07)' } },
-    timeScale: { borderColor: 'rgba(148,163,184,0.18)', timeVisible: true, tickMarkFormatter: (ts) => fmtUtc8Short(ts) },
+    localization: { locale: 'zh-TW', timeFormatter: (ts) => fmtUtc8Exact(ts, state.selectedInterval === '1s') },
+    crosshair: {
+      mode: LightweightCharts.CrosshairMode.Normal,
+      vertLine: { visible: true, labelVisible: true, color: 'rgba(56,189,248,0.55)' },
+      horzLine: { visible: true, labelVisible: true, color: 'rgba(56,189,248,0.35)' },
+    },
+    grid: { vertLines: { color: 'rgba(148,163,184,0.06)' }, horzLines: { color: 'rgba(148,163,184,0.06)' } },
+    timeScale: { borderColor: 'rgba(148,163,184,0.18)', timeVisible: true, secondsVisible: state.selectedInterval === '1s', tickMarkFormatter: (ts) => fmtUtc8Short(ts) },
   });
   tvCandleSeries = tvChart.addCandlestickSeries({ upColor: '#10b981', downColor: '#f43f5e', borderVisible: false, wickUpColor: '#10b981', wickDownColor: '#f43f5e' });
   tvEma20Series = tvChart.addLineSeries({ color: '#f59e0b', lineWidth: 2, priceLineVisible: false, lastValueVisible: false });
   tvEma60Series = tvChart.addLineSeries({ color: '#38bdf8', lineWidth: 2, priceLineVisible: false, lastValueVisible: false });
+
+  // 按住或滑過 K 線時，於上方即時顯示精確時間 (UTC+8) 與開高低收
+  tvChart.subscribeCrosshairMove((param) => {
+    const bar = document.getElementById('kline-crosshair-bar');
+    if (!bar) return;
+    if (!param || !param.time) {
+      bar.textContent = '🕒 按住或移動 K 線以查看精確時間 (UTC+8) 與開／高／低／收價格';
+      return;
+    }
+    const ts = typeof param.time === 'number' ? param.time : 0;
+    const tStr = fmtUtc8Exact(ts, state.selectedInterval === '1s');
+    const cData = param.seriesData ? param.seriesData.get(tvCandleSeries) : null;
+    if (cData && cData.open !== undefined) {
+      bar.innerHTML = `<span>🕒 <strong>${escapeHtml(tStr)}</strong></span><span>開 ${fmtPrice(cData.open)} ｜ 高 <span class="val-pos">${fmtPrice(cData.high)}</span> ｜ 低 <span class="val-neg">${fmtPrice(cData.low)}</span> ｜ 收 <strong>${fmtPrice(cData.close)}</strong></span>`;
+    } else {
+      bar.innerHTML = `<span>🕒 <strong>${escapeHtml(tStr)}</strong></span>`;
+    }
+  });
 }
 
 async function loadHomeKline(sym, tf) {
   document.getElementById('kline-sym-title').textContent = sym;
+  const reqLim = tf === '1s' ? 1000 : 1500;
   try {
-    const res = await fetch(`/api/klines?symbol=${encodeURIComponent(sym)}&interval=${tf}&limit=360`);
+    const res = await fetch(`/api/klines?symbol=${encodeURIComponent(sym)}&interval=${tf}&limit=${reqLim}`);
     const data = await res.json();
     if (!data.ok) return;
     state.klinePayload = data;
     ensureTvChart();
-    tvCandleSeries.setData(data.candles || []);
-    if (data.candles?.length) document.getElementById('kline-live-px').textContent = fmtPrice(data.candles[data.candles.length - 1].close);
-    document.getElementById('kline-strat-tag').textContent = data.overlay?.strategy_label || '雪球 A 策略';
+    tvChart.applyOptions({
+      localization: { locale: 'zh-TW', timeFormatter: (ts) => fmtUtc8Exact(ts, tf === '1s') },
+      timeScale: { timeVisible: true, secondsVisible: tf === '1s' },
+    });
+    const candles = data.candles || [];
+    tvCandleSeries.setData(candles);
+    if (candles.length) document.getElementById('kline-live-px').textContent = fmtPrice(candles[candles.length - 1].close);
+    document.getElementById('kline-strat-tag').textContent = `${data.overlay?.strategy_label || '雪球 A 策略'} · 共 ${candles.length} 根`;
     applyHomeKlineMarkers();
-    tvChart.timeScale().fitContent();
+    if (candles.length > 140) {
+      tvChart.timeScale().setVisibleLogicalRange({ from: candles.length - 140, to: candles.length + 5 });
+    } else {
+      tvChart.timeScale().fitContent();
+    }
   } catch (_) {}
 }
 
@@ -505,17 +548,29 @@ async function loadBtReviewKline() {
     btTvChart = LightweightCharts.createChart(c, {
       width: c.clientWidth || 860, height: 360,
       layout: { background: { type: 'solid', color: '#080d1a' }, textColor: '#94a3b8' },
-      localization: { locale: 'zh-TW', timeFormatter: (ts) => fmtUtc8Full(ts) },
-      timeScale: { timeVisible: true, secondsVisible: tf === '1s', tickMarkFormatter: (ts) => fmtUtc8Short(ts) },
+      localization: { locale: 'zh-TW', timeFormatter: (ts) => fmtUtc8Exact(ts, tf === '1s') },
+      grid: { vertLines: { visible: false }, horzLines: { visible: false } },
+      crosshair: {
+        mode: LightweightCharts.CrosshairMode.Normal,
+        vertLine: { visible: true, labelVisible: true, color: 'rgba(56,189,248,0.5)' },
+        horzLine: { visible: true, labelVisible: true, color: 'rgba(56,189,248,0.3)' },
+      },
+      timeScale: { borderColor: 'rgba(148,163,184,0.18)', timeVisible: true, secondsVisible: tf === '1s', tickMarkFormatter: (ts) => fmtUtc8Short(ts) },
     });
     btCandleSeries = btTvChart.addCandlestickSeries({ upColor: '#10b981', downColor: '#f43f5e', borderVisible: false, wickUpColor: '#10b981', wickDownColor: '#f43f5e' });
     btEma20Series = btTvChart.addLineSeries({ color: '#f59e0b', lineWidth: 2, priceLineVisible: false, lastValueVisible: false });
     btEma60Series = btTvChart.addLineSeries({ color: '#38bdf8', lineWidth: 2, priceLineVisible: false, lastValueVisible: false });
   }
-  const res = await fetch(`/api/klines?symbol=${encodeURIComponent(sym)}&interval=${encodeURIComponent(tf)}&limit=360`);
+  const reqLim = tf === '1s' ? 1000 : 1500;
+  const res = await fetch(`/api/klines?symbol=${encodeURIComponent(sym)}&interval=${encodeURIComponent(tf)}&limit=${reqLim}`);
   const data = await res.json();
   if (!data.ok) return;
-  btCandleSeries.setData(data.candles || []);
+  btTvChart.applyOptions({
+    localization: { locale: 'zh-TW', timeFormatter: (ts) => fmtUtc8Exact(ts, tf === '1s') },
+    timeScale: { timeVisible: true, secondsVisible: tf === '1s' },
+  });
+  const candles = data.candles || [];
+  btCandleSeries.setData(candles);
   btEma20Series.setData(data.indicators?.ema20 || []);
   btEma60Series.setData(data.indicators?.ema60 || []);
   const cTimes = (data.candles || []).map((x) => x.time);
@@ -528,7 +583,11 @@ async function loadBtReviewKline() {
   });
   markers.sort((a, b) => a.time - b.time);
   btCandleSeries.setMarkers(markers);
-  btTvChart.timeScale().fitContent();
+  if (candles.length > 140) {
+    btTvChart.timeScale().setVisibleLogicalRange({ from: candles.length - 140, to: candles.length + 5 });
+  } else {
+    btTvChart.timeScale().fitContent();
+  }
 }
 
 function renderPaperAccount(pa) {

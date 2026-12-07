@@ -1232,10 +1232,79 @@ body {
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
 }
 
-.mobile-bottom-nav { display: none; }
+/* 首頁按住 K 線時顯示精確時間與 OHLC 資訊列 */
+.crosshair-info-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 7px 12px;
+  margin-bottom: 8px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  color: #cbd5e1;
+  font-size: 0.78rem;
+}
+
+.tf-scroll-group {
+  overflow-x: auto;
+  max-width: 100%;
+  flex-wrap: nowrap;
+}
+
+.bt-kline-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* 全域固定底部 3 分頁導覽列（最上方不放分頁按鈕，全部統一由此切換） */
+.mobile-bottom-nav {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 90;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  background: rgba(11, 17, 32, 0.97);
+  backdrop-filter: blur(14px);
+  border-top: 1px solid var(--border);
+  padding: 7px 12px calc(7px + env(safe-area-inset-bottom));
+  box-shadow: 0 -6px 24px rgba(0, 0, 0, 0.45);
+}
+
+.mnav-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  color: var(--text-muted);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 6px 4px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.mnav-btn:hover { color: var(--text-main); }
+.mnav-btn.active {
+  color: var(--accent);
+  background: rgba(56, 189, 248, 0.12);
+  border-color: rgba(56, 189, 248, 0.35);
+}
+.mnav-ic { font-size: 1.05rem; }
 
 @media (max-width: 1180px) {
   .kpi-grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .bt-kpi-grid-5 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .bt-kpi-grid-6 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .strategy-side-by-side { grid-template-columns: 1fr; }
   .bt-form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -1248,41 +1317,10 @@ body {
   .brand-sub, #bingx-conn-text { display: none; }
   .workspace-switcher { display: none; }
   .container { padding: 0 12px; margin-top: 12px; }
-  .kpi-grid-4, .bt-kpi-grid-6, .mom-3v3-grid, .majors-2x2-grid,
-  .bt-form-grid, .emergency-actions-row, .form-grid-2 {
+  .kpi-grid-4, .bt-kpi-grid-5, .bt-kpi-grid-6, .mom-3v3-grid, .majors-2x2-grid,
+  .bt-form-grid, .emergency-actions-row, .form-grid-2, .radar-control-bar {
     grid-template-columns: 1fr;
   }
   .pwa-guide-grid { flex-direction: column; align-items: flex-start; }
   .tv-kline-box { height: 340px; }
-
-  .mobile-bottom-nav {
-    position: fixed;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    z-index: 90;
-    display: grid;
-    grid-template-columns: repeat(2, 1fr);
-    background: rgba(11, 17, 32, 0.96);
-    backdrop-filter: blur(12px);
-    border-top: 1px solid var(--border);
-    padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
-  }
-
-  .mnav-btn {
-    background: transparent;
-    border: none;
-    color: var(--text-muted);
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 2px;
-    padding: 6px 4px;
-    font-size: 0.75rem;
-    font-weight: 700;
-    cursor: pointer;
-  }
-
-  .mnav-btn.active { color: var(--accent); }
-  .mnav-ic { font-size: 1.05rem; }
 }

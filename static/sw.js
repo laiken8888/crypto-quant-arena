@@ -1,5 +1,5 @@
-const CACHE_NAME = 'snowball-a-pwa-v7';
-const STATIC_ASSETS = ['/', '/manifest.json', '/static/styles.css?v=7.0', '/static/app.js?v=7.0'];
+const CACHE_NAME = 'snowball-a-pwa-v8';
+const STATIC_ASSETS = ['/', '/manifest.json', '/static/styles.css?v=8.0', '/static/app.js?v=8.0'];
 
 self.addEventListener('install', (e) => {
   self.skipWaiting();

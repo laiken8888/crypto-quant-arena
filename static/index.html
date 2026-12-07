@@ -17,12 +17,12 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&family=Noto+Sans+TC:wght@400;500;700;900&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/static/styles.css?v=7.0" />
+  <link rel="stylesheet" href="/static/styles.css?v=8.0" />
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
   <script src="https://unpkg.com/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body>
-  <!-- 頂部精簡導覽列 -->
+  <!-- 頂部精簡導覽列（不放分頁按鈕，避免擠成一坨，統一由最下方導覽列切換） -->
   <header class="topbar">
     <div class="brand">
       <div class="brand-logo">❄️</div>
@@ -31,13 +31,6 @@
         <span id="server-clock-sub" class="brand-sub">BingX Swap V2 Cross 5x · UTC+8</span>
       </div>
     </div>
-
-    <!-- 桌面版 3 分頁切換 -->
-    <nav class="desktop-tabs" aria-label="主分頁切換">
-      <button class="tab-btn active" data-tab="home" onclick="switchTab('home')">🏠 首頁</button>
-      <button class="tab-btn" data-tab="backtest" onclick="switchTab('backtest')">🧪 策略回測與模擬倉</button>
-      <button class="tab-btn" data-tab="radar" onclick="switchTab('radar')">🎯 小幣爆擊雷達</button>
-    </nav>
 
     <div class="topbar-right">
       <div id="bingx-conn-pill" class="status-pill conn-wait">
@@ -145,6 +138,9 @@
           </div>
         </div>
 
+        <div id="kline-crosshair-bar" class="crosshair-info-bar mono">
+          🕒 按住或移動 K 線以查看精確時間 (UTC+8) 與開／高／低／收價格
+        </div>
         <div id="tv-kline-container" class="tv-kline-box"></div>
       </section>
 
@@ -521,6 +517,6 @@
   </div>
 
   <div id="toast-box" class="toast-box hidden"></div>
-  <script src="/static/app.js?v=7.0"></script>
+  <script src="/static/app.js?v=8.0"></script>
 </body>
 </html>
