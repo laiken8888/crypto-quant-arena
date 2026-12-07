@@ -418,23 +418,45 @@ function applyHomeKlineMarkers() {
 }
 
 async function pollLiveTicks() {
-  if (state.activeTab !== 'home') return;
   try {
     const res = await fetch('/api/live_ticks');
     const data = await res.json();
     if (!data.ok || !data.ticks) return;
     state.liveTicks = data.ticks;
     document.getElementById('live-tick-status').textContent = `BingX 即時跳價中 · ${fmtUtc8Short(data.ts)}`;
-    const tk = data.ticks[state.selectedSymbol];
-    if (tk && tk.last_price > 0) {
-      document.getElementById('kline-live-px').textContent = fmtPrice(tk.last_price);
-      if (tvCandleSeries && state.klinePayload?.candles?.length) {
-        const arr = state.klinePayload.candles;
-        const last = arr[arr.length - 1];
-        const upd = { time: last.time, open: last.open, high: Math.max(last.high, tk.last_price), low: Math.min(last.low, tk.last_price), close: tk.last_price };
-        arr[arr.length - 1] = upd;
-        tvCandleSeries.update(upd);
+
+    // 即時更新首頁 K 線最新價
+    if (state.activeTab === 'home') {
+      const tk = data.ticks[state.selectedSymbol];
+      if (tk && tk.last_price > 0) {
+        document.getElementById('kline-live-px').textContent = fmtPrice(tk.last_price);
+        if (tvCandleSeries && state.klinePayload?.candles?.length) {
+          const arr = state.klinePayload.candles;
+          const last = arr[arr.length - 1];
+          const upd = { time: last.time, open: last.open, high: Math.max(last.high, tk.last_price), low: Math.min(last.low, tk.last_price), close: tk.last_price };
+          arr[arr.length - 1] = upd;
+          tvCandleSeries.update(upd);
+        }
       }
+    }
+
+    // 即時重算並更新模擬倉現價與浮動損益（每 3 秒即時跳動）
+    const pa = state.overview?.paper_account;
+    if (pa && Array.isArray(pa.positions) && pa.positions.length) {
+      let upnlSum = 0;
+      pa.positions.forEach((p) => {
+        const tk = data.ticks[p.symbol];
+        if (tk && tk.last_price > 0) {
+          p.mark_price = tk.last_price;
+          const pnlU = (tk.last_price - Number(p.entry_price)) / Math.max(Number(p.entry_price), 1e-9) * Number(p.signed_notional);
+          p.unrealized_pnl_usd = Math.round(pnlU * 100) / 100;
+          p.unrealized_pnl_pct = Math.round((pnlU / Math.max(Math.abs(Number(p.signed_notional)), 1e-9)) * 10000) / 100;
+        }
+        upnlSum += Number(p.unrealized_pnl_usd || 0);
+      });
+      pa.unrealized_pnl_usd = Math.round(upnlSum * 100) / 100;
+      pa.equity_usdt = Math.round((Number(pa.initial_capital_usdt) + Number(pa.realized_pnl_usd || 0) + upnlSum) * 100) / 100;
+      renderPaperAccount(pa);
     }
   } catch (_) {}
 }
