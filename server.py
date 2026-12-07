@@ -287,7 +287,9 @@ def api_live_ticks() -> Any:
         for item in raw:
             sym = item.get("symbol")
             if sym and item.get("lastPrice"):
-                tmap[sym] = {"last_price": float(item["lastPrice"]), "change_24h_pct": round(float(item.get("priceChangePercent") or 0.0), 2)}
+                lp = float(item["lastPrice"])
+                tmap[sym] = {"last_price": lp, "change_24h_pct": round(float(item.get("priceChangePercent") or 0.0), 2)}
+                orchestrator.live_price_map[sym] = lp
         with _ticks_lock:
             _ticks_cache["ts"] = now
             _ticks_cache["ticks"] = tmap
