@@ -27,12 +27,19 @@ LEVERAGED_SUFFIXES = ("3L", "3S", "2L", "2S", "5L", "5S", "UP", "DOWN", "BULL", 
 
 BINGX_INTERVAL_MS: Dict[str, int] = {
     "1m": 60_000,
+    "3m": 180_000,
     "5m": 300_000,
     "15m": 900_000,
     "30m": 1_800_000,
     "1h": 3_600_000,
+    "2h": 7_200_000,
     "4h": 14_400_000,
+    "6h": 21_600_000,
+    "8h": 28_800_000,
+    "12h": 43_200_000,
     "1d": 86_400_000,
+    "3d": 259_200_000,
+    "1w": 604_800_000,
 }
 
 
@@ -423,49 +430,69 @@ class BingXAccountClient:
         return verified
 
     def fetch_swap_klines_df(self, symbol: str, interval: str = "4h", limit: int = 300) -> pd.DataFrame:
-        """拉取 BingX Swap V3/V2 歷史 K 線並標準化為按時間升冪排列之 DataFrame"""
+        """拉取 BingX Swap V3/V2 歷史 K 線（支援分批向前回溯抓取最高 2,500 根）並標準化為升冪 DataFrame"""
         sym = normalize_bingx_symbol(symbol)
         step_ms = BINGX_INTERVAL_MS.get(interval, 14_400_000)
+        target_lim = max(50, min(int(limit), 2500))
         end_ms = int(time.time() * 1000)
-        start_ms = end_ms - int(limit + 10) * step_ms
+        records: List[Dict[str, Any]] = []
+        remaining = target_lim
 
-        body = self._request(
-            "GET",
-            "/openApi/swap/v3/quote/klines",
-            params={
-                "symbol": sym,
-                "interval": interval,
-                "startTime": start_ms,
-                "endTime": end_ms,
-                "limit": min(1440, limit + 5),
-            },
-            use_public_live=True,
-        )
-        rows = body.get("data") or []
-        records = []
-        for r in rows:
-            if isinstance(r, dict):
-                t_ms = int(r.get("time", 0))
-                records.append({
-                    "open_time": t_ms,
-                    "time_sec": t_ms // 1000,
-                    "open": float(r["open"]),
-                    "high": float(r["high"]),
-                    "low": float(r["low"]),
-                    "close": float(r["close"]),
-                    "volume": float(r.get("volume", 0.0)),
-                })
-            elif isinstance(r, list) and len(r) >= 6:
-                t_ms = int(r[0])
-                records.append({
-                    "open_time": t_ms,
-                    "time_sec": t_ms // 1000,
-                    "open": float(r[1]),
-                    "high": float(r[2]),
-                    "low": float(r[3]),
-                    "close": float(r[4]),
-                    "volume": float(r[5]),
-                })
+        for _ in range(3):
+            if remaining <= 0:
+                break
+            batch_lim = min(1400, remaining + 10)
+            start_ms = end_ms - int(batch_lim + 5) * step_ms
+            body = self._request(
+                "GET",
+                "/openApi/swap/v3/quote/klines",
+                params={
+                    "symbol": sym,
+                    "interval": interval,
+                    "startTime": start_ms,
+                    "endTime": end_ms,
+                    "limit": min(1440, batch_lim),
+                },
+                use_public_live=True,
+            )
+            rows = body.get("data") or []
+            if not rows:
+                break
+
+            batch_min_ts: Optional[int] = None
+            for r in rows:
+                if isinstance(r, dict):
+                    t_ms = int(r.get("time", 0))
+                    rec = {
+                        "open_time": t_ms,
+                        "time_sec": t_ms // 1000,
+                        "open": float(r["open"]),
+                        "high": float(r["high"]),
+                        "low": float(r["low"]),
+                        "close": float(r["close"]),
+                        "volume": float(r.get("volume", 0.0)),
+                    }
+                elif isinstance(r, list) and len(r) >= 6:
+                    t_ms = int(r[0])
+                    rec = {
+                        "open_time": t_ms,
+                        "time_sec": t_ms // 1000,
+                        "open": float(r[1]),
+                        "high": float(r[2]),
+                        "low": float(r[3]),
+                        "close": float(r[4]),
+                        "volume": float(r[5]),
+                    }
+                else:
+                    continue
+                records.append(rec)
+                if batch_min_ts is None or t_ms < batch_min_ts:
+                    batch_min_ts = t_ms
+
+            if batch_min_ts is None or len(rows) < 200 or batch_min_ts >= end_ms:
+                break
+            end_ms = batch_min_ts - 1
+            remaining -= len(rows)
 
         df = pd.DataFrame(records)
         if df.empty:
@@ -473,7 +500,7 @@ class BingXAccountClient:
         df.drop_duplicates(subset=["time_sec"], keep="last", inplace=True)
         df.sort_values("time_sec", inplace=True)
         df.reset_index(drop=True, inplace=True)
-        return df.iloc[-limit:].reset_index(drop=True)
+        return df.iloc[-target_lim:].reset_index(drop=True)
 
     def fetch_3d_annualized_funding_pct(self, symbol: str) -> float:
         """拉取 BingX 永續合約近 3 日 (9 次結算) 平均資金費率並換算為年化百分比 (%)"""
